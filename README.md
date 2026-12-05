@@ -2,6 +2,9 @@
 
 基于 `https://github.com/ximeiorg/Xime.git` 的 `v3.6.0-alpha.6` 标签克隆后改造，共十二轮精简
 
+## 十二轮精简详情
+- [点我查看](readme-lite.md)
+
 ## 源码目录（`xime/`）
 
 `xime/` 是上述十二轮改动**已合入后的完整源码**，不是原始仓库 + 补丁，克隆后不需要再 `git apply`。

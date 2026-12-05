@@ -1,38 +1,74 @@
-# 输入法 离线测试包（arm64-v8a）
+# Xime-lite（曦码精简离线版）
 
-- 基于 `https://github.com/ximeiorg/Xime.git` 的 `v3.6.0-alpha.6` 标签克隆后改造，共十二轮精简和几项基础功能修复与优化
-- 仅保留中文 简体拼音+拼音九键+字母+数字+符号+表情等基础键盘，不含语音、笔画、五笔、手写
+基于 [Xime](https://github.com/ximeiorg/Xime) `v3.6.0-alpha.6`（commit `eb692a78`）改出的**纯离线精简版安卓输入法**。源码即本仓库根目录，`app/` 是主模块。
 
-## [查看精简详情](./xime/README.md)
+- 应用名：**输入法**
+- 包名：`com.shurufa.ximelite`
+- 版本：**3.6.2-lite**（versionCode `20261206`）
+- 仅提供 **arm64-v8a**，APK 已签名可直接覆盖安装
+- Android 9.0（API 28）及以上
 
-可直接导入的词库文件
+## 与原版的差异
 
-拼音九键
-- [日常聊天常用语词库](日常聊天常用语-九键词库.txt) 只含有2-4字短句
+**离线化**
 
-简体拼音
-- [日常聊天常用语词库](日常聊天常用语-简体拼音词库.txt) 内含完整的长、短句
+- 移除全部联网能力：网络权限、在线词库/方案市场、模型下载、更新检查、无线导入、剪贴板云同步、远程模型索引
+- 移除插件运行时与插件市场，不再加载任何 JS/Lua 插件
 
-## 源码目录（`xime/`）
+**功能精简**
 
-`xime/` 是上述十二轮改动**已合入后的完整源码**，不是原始仓库 + 补丁，克隆后不需要再 `git apply`。
+- 输入方案只保留「简体拼音」与「拼音九键」
+- 删除手写、五笔、笔画输入及相关模型、UI、设置
+- 删除离线语音识别（STT）与 `RECORD_AUDIO` 权限
+- 删除五个设置页：插件管理、智能联想、智能纠错、模型管理、语音转文本
+- 配色精简，仅保留少量内置主题
 
-- 应用名「输入法」，`applicationId com.shurufa.ximelite`，versionName `3.6.1-lite`，versionCode `20261205`（代码命名空间仍为 `com.kingzcheung.xime`）
-- 子模块（librime 用的是 ximeiorg 的 fork、MNN、snappy、librime-lua、librime-lua-deps、librime-octagram、librime-predict）只保留引用，克隆后需要拉取。因为源码放在 `xime/` 子目录，`.gitmodules` 必须放在**仓库根**并带 `xime/` 前缀（git 只认仓库根的 .gitmodules），所以子模块命令请在仓库根执行
-- 已从 `.gitmodules` 摘掉上游那个已不存在的 `third_party/libximep2p`，`git submodule update` 不会因此中断
-- 签名用的 `.jks` 与 `keystore.properties` **不在仓库里**，放在仓库根目录单独下载，或自行用 `app/keystore.properties.example` 生成
+**体验修复**
 
-构建（JDK 17）：
+- 键盘偶发不显示：新增 `service/KeyboardShowGuard.kt`（实体键盘判定 + 内容高度下限兜底），`onCreateInputView()` 失败返回 null 不缓存，可自愈
+- MIUI 短语崩溃：`service/ImeTextGuards.kt` 屏蔽键盘内输入框的系统文本操作菜单，避免拉起不存在的 `com.miui.phrase.AddPhraseActivity` 导致进程被杀
+- 编码注释不显示：`rime/BuiltinSchemeDefaults.kt` 按内容幂等改写方案文件，为 `pinyin_simp` 补 `spelling_hints` / `always_show_comments`，单字母音节也能显示编码；`page_size` 提到 20
+- 九键可挂载自建词库：`ImportedDictManager` 改为按「主翻译器是否为 `script_translator`」判断，`t9_pinyin` 也能导入词库
+- 快捷发送面板编辑后无法保存：修复 Compose `AndroidView.update` 每次重组把输入框重置回初值的问题，并让键盘回车键在表单态优先提交表单而不是发给宿主应用
 
-```bash
-git clone https://github.com/lhj1618GitHub/Xime-lite.git
-cd Xime-lite
-git submodule update --init --recursive --depth 1   # 7 个子模块，路径都带 xime/ 前缀
-cd xime
-rm -rf app/src/main/jni/librime/plugins/lua/thirdparty   # 空目录会让 CMake 跳过 Lua 拷贝
-rm -f gradle/gradle-daemon-jvm.properties                # 该文件声明 JDK21
-cp ../xime-test.jks app/ && printf 'storeFile=xime-test.jks\nstorePassword=xime123456\nkeyAlias=xime\nkeyPassword=xime123456\n' > app/keystore.properties
-./gradlew :app:assembleRelease
+## 目录说明
+
+```
+app/                  主模块（Kotlin + Compose + Rime/JNI）
+lexicon-core/         词库解析
+web/                  内置静态页面
+docs/                 截图与文档资源
+日常聊天常用语-简体拼音词库.txt   全拼词库（326 条）
+日常聊天常用语-九键词库.txt      九键词库（241 条，仅 2–4 字）
 ```
 
-产物在 `app/build/outputs/apk/release/`。`librime` 子模块若拉不动，先执行 `git config -f .gitmodules submodule.librime.url https://github.com/ximeiorg/librime.git`。
+## 词库导入
+
+两个 txt 均为 `词 拼音 权重` 三列、UTF-8 无 BOM、音节用 `'` 分隔，可在「设置 → 词库管理 → 导入」中直接选择方案导入。内容为日常聊天固定说法，不含网络流行语、缩写梗与谐音梗。
+
+- `日常聊天常用语-简体拼音词库.txt`：适合「简体拼音」全键盘
+- `日常聊天常用语-九键词库.txt`：长度 2–4 字、权重上调，适合「拼音九键」
+
+## 构建
+
+```bash
+git submodule update --init --recursive
+
+# 完整构建（需 NDK/CMake 编译 librime、MNN 等）
+./gradlew :app:assembleRelease
+
+# 已有预编译 so 时可跳过 CMake，出包更快
+./gradlew :app:assembleRelease -PusePrebuiltNative
+```
+
+环境：JDK 17、Android SDK（compileSdk 37 / targetSdk 35 / minSdk 28）、NDK `29.0.14206865`、CMake `3.22.1`。
+
+签名使用 `app/keystore.properties`（可参考仓库内 `app/keystore.properties.example`），**不要把真实 keystore 与密码提交到仓库**。
+
+## 子模块
+
+`app/src/main/jni/` 下的 `MNN`、`librime`、`librime-lua`、`librime-lua-deps`、`librime-octagram`、`librime-predict`、`snappy` 均为 git submodule，见 `.gitmodules`。
+
+## 许可
+
+沿用上游 GPLv3。原项目版权归 Kingz Cheung 及 Xime 贡献者所有；「Xime」名称与标识不在 GPLv3 授权范围内，详见 `TRADEMARKS.md`。

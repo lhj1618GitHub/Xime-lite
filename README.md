@@ -2,8 +2,7 @@
 
 基于 `https://github.com/ximeiorg/Xime.git` 的 `v3.6.0-alpha.6` 标签克隆后改造，共十二轮精简
 
-## 十二轮精简详情
-- [点我查看](readme-lite.md)
+## [查看精简详情](readme-lite.md)
 
 ## 源码目录（`xime/`）
 

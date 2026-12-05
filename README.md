@@ -2,7 +2,7 @@
 
 基于 `https://github.com/ximeiorg/Xime.git` 的 `v3.6.0-alpha.6` 标签克隆后改造，共十二轮精简
 
-## [查看精简详情](readme-lite.md) - [日常聊天常用语词库](日常聊天常用语词库.txt)
+## [查看精简详情](readme-lite.md) - [日常聊天常用语词库](日常聊天常用语-词库.txt)
 
 ## 源码目录（`xime/`）
 

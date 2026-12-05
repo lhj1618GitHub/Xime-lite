@@ -1,6 +1,6 @@
 # Xime-lite（曦码精简离线版）
 
-基于 [Xime](https://github.com/ximeiorg/Xime) `v3.6.0-alpha.6`（commit `eb692a78`）改出的**纯离线精简版安卓输入法**。源码即本仓库根目录，`app/` 是主模块。
+基于 [Xime](https://github.com/ximeiorg/Xime) `v3.6.0-alpha.6` 改出的**纯离线精简版安卓输入法**。源码即本仓库根目录，`app/` 是主模块。
 
 - 应用名：**输入法**
 - 包名：`com.shurufa.ximelite`

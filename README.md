@@ -1,4 +1,6 @@
+# 输入法 v3.6.1-lite 离线测试包（arm64-v8a）
 
+基于 `https://github.com/ximeiorg/Xime.git` 的 `v3.6.0-alpha.6` 标签克隆后改造，共十二轮精简
 
 ## 源码目录（`xime/`）
 

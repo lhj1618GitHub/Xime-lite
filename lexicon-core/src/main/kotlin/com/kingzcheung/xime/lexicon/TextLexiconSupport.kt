@@ -20,6 +20,13 @@ internal object TextLexiconSupport {
         val duplicates: Int,
     )
 
+    /** 流式产出的统计。 */
+    data class Counts(
+        val entryCount: Int,
+        val skipped: Int,
+        val duplicates: Int,
+    )
+
     fun weightOf(rank: Double): Int =
         if (rank.isFinite() && rank > DEFAULT_WEIGHT) {
             rank.toLong().coerceAtMost(MAX_WEIGHT.toLong()).toInt()
@@ -32,10 +39,17 @@ internal object TextLexiconSupport {
 
     /** 词面/编码归一化并去重；空词、空码、控制字符、注释行按跳过处理。 */
     fun build(rows: List<Row>): Built {
-        val seen = HashSet<String>(rows.size * 2)
         val entries = ArrayList<LexiconEntry>(rows.size)
+        val counts = stream(rows.asSequence(), LexiconEntrySink { entries += it })
+        return Built(entries, counts.skipped, counts.duplicates)
+    }
+
+    /** 与 [build] 同样的归一化和去重，但词条逐条交给 [sink]，不在内存里留列表。 */
+    fun stream(rows: Sequence<Row>, sink: LexiconEntrySink): Counts {
+        val seen = LongHashSet()
         var skipped = 0
         var duplicates = 0
+        var count = 0
         for (row in rows) {
             val word = row.word.trim()
             val code = row.code.trim()
@@ -49,17 +63,27 @@ internal object TextLexiconSupport {
                 skipped++
                 continue
             }
-            if (!seen.add(word + '\u0000' + code)) {
+            if (!seen.add(fingerprint(word, code))) {
                 duplicates++
                 continue
             }
-            entries += LexiconEntry(
-                word = word,
-                code = code,
-                weight = weightOf(row.weight),
-            )
+            sink.accept(LexiconEntry(word = word, code = code, weight = weightOf(row.weight)))
+            count++
         }
-        return Built(entries, skipped, duplicates)
+        return Counts(count, skipped, duplicates)
+    }
+
+    /** 「词 + 码」的 64 位指纹，去重只存它，不为每条词目留一个拼接字符串。 */
+    private fun fingerprint(word: String, code: String): Long {
+        var hash = -3750763034362895579L
+        for (char in word) {
+            hash = (hash xor char.code.toLong()) * 1099511628211L
+        }
+        hash = (hash xor 0x1FL) * 1099511628211L
+        for (char in code) {
+            hash = (hash xor char.code.toLong()) * 1099511628211L
+        }
+        return hash
     }
 
     /** 严格解码；非法字节返回 null（用于区分 UTF-8 / GBK 内容）。 */

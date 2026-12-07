@@ -3,7 +3,13 @@ package com.kingzcheung.xime.lexicon
 import com.github.luben.zstd.ZstdInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 
 /**
  * Fcitx5 / libime 二进制拼音词库（`.dict`）解析器。
@@ -19,6 +25,13 @@ import java.io.IOException
  * 其中 blockCount = nodeCount / 256。
  *
  * 键为「每音节 2 字节拼音编码 + '!' + UTF-8 汉字」，值为 float 词频。
+ *
+ * **内存策略**：这类词库解压后动辄上百 MB、几十万到上百万条词条。整块读进
+ * 堆里（byte[] + tail 副本 + 词条列表）在 256 MB 堆的设备上必然 OOM，所以：
+ * 1. zstd 解压直接落临时文件，再 `mmap` 成只读 [ByteBuffer]，堆里不留副本；
+ * 2. DATrie 的数组不预加载，按节点随机读取文件页缓存；
+ * 3. 词条经 [LexiconEntrySink] 逐条流出（写到派生词典），不构造全量列表；
+ * 4. 去重用只存 64 位指纹的 [LongHashSet]，不再为每条词条留一个字符串键。
  */
 object LibimeBinLexiconParser : LexiconParser {
 
@@ -33,16 +46,37 @@ object LibimeBinLexiconParser : LexiconParser {
             LibimeBinFormat.readMagic(bytes) == LibimeBinFormat.MAGIC
 
     override fun parse(fileName: String, bytes: ByteArray): ParsedLexicon {
-        val raw = LibimeBinFormat.readDatrie(bytes)
-        val trie = CedarFloatTrie.load(raw)
-        val converted = convert(trie.entries())
+        val entries = ArrayList<LexiconEntry>()
+        val stats = parseStreaming(
+            fileName = fileName,
+            bytes = bytes,
+            workDir = LibimeBinFormat.fallbackWorkDir(),
+            sink = LexiconEntrySink { entries += it },
+        )
         return ParsedLexicon(
             formatId = id,
             formatName = displayName,
             codeSystem = LexiconCodeSystem.PINYIN,
-            entries = converted.entries,
-            skipped = converted.skipped,
-            duplicates = converted.duplicates,
+            entries = entries,
+            skipped = stats.skipped,
+            duplicates = stats.duplicates,
+        )
+    }
+
+    override fun parseStreaming(
+        fileName: String,
+        bytes: ByteArray,
+        workDir: File,
+        sink: LexiconEntrySink,
+    ): LexiconStreamResult = LibimeBinFormat.withDatrie(bytes, workDir) { datrie ->
+        val counts = stream(CedarFloatTrie.load(datrie).entries(), sink)
+        LexiconStreamResult(
+            formatId = id,
+            formatName = displayName,
+            codeSystem = LexiconCodeSystem.PINYIN,
+            entryCount = counts.entryCount,
+            skipped = counts.skipped,
+            duplicates = counts.duplicates,
         )
     }
 
@@ -52,16 +86,29 @@ object LibimeBinLexiconParser : LexiconParser {
         val duplicates: Int,
     )
 
+    internal data class Counts(
+        val entryCount: Int,
+        val skipped: Int,
+        val duplicates: Int,
+    )
+
+    /** 收集版本，单测用；正式导入走 [parseStreaming]。 */
+    internal fun convert(raw: Sequence<Pair<ByteArray, Float>>): Conversion {
+        val entries = ArrayList<LexiconEntry>()
+        val counts = stream(raw, LexiconEntrySink { entries += it })
+        return Conversion(entries, counts.skipped, counts.duplicates)
+    }
+
     /**
-     * DATrie 键值 -> Rime 词条。
+     * DATrie 键值 -> Rime 词条，逐条喂给 [sink]。
      *
      * 键必须是「偶数个拼音字节 + '!' + 非空汉字」；音节解不出、键结构不对的整条跳过。
      */
-    internal fun convert(raw: Sequence<Pair<ByteArray, Float>>): Conversion {
-        val seen = HashSet<String>()
-        val entries = ArrayList<LexiconEntry>()
+    internal fun stream(raw: Sequence<Pair<ByteArray, Float>>, sink: LexiconEntrySink): Counts {
+        val seen = LongHashSet()
         var skipped = 0
         var duplicates = 0
+        var count = 0
 
         for ((key, value) in raw) {
             var separator = -1
@@ -81,14 +128,30 @@ object LibimeBinLexiconParser : LexiconParser {
                 skipped++
                 continue
             }
-            val code = syllables.joinToString(" ")
-            if (!seen.add(word + '\u0000' + code)) {
+            if (!seen.add(fingerprint(word, syllables))) {
                 duplicates++
                 continue
             }
-            entries += LexiconEntry(word = word, code = code, weight = weightOf(value))
+            sink.accept(LexiconEntry(word = word, code = syllables.joinToString(" "), weight = weightOf(value)))
+            count++
         }
-        return Conversion(entries, skipped, duplicates)
+        return Counts(count, skipped, duplicates)
+    }
+
+    /** 「词 + 码」的 64 位指纹；不拼接字符串，避免每条词条多分配一次码串。 */
+    private fun fingerprint(word: String, syllables: List<String>): Long {
+        var hash = FNV_OFFSET
+        for (char in word) {
+            hash = (hash xor char.code.toLong()) * FNV_PRIME
+        }
+        hash = (hash xor SEPARATOR_SALT) * FNV_PRIME
+        for (syllable in syllables) {
+            for (char in syllable) {
+                hash = (hash xor char.code.toLong()) * FNV_PRIME
+            }
+            hash = (hash xor SYLLABLE_SALT) * FNV_PRIME
+        }
+        return hash
     }
 
     /** libime 存 float 词频；非正/非有限值视为没有词频，用默认权重。 */
@@ -99,10 +162,14 @@ object LibimeBinLexiconParser : LexiconParser {
 
     private const val DEFAULT_WEIGHT = 1
     private const val MAX_WEIGHT = 1_000_000
+    private const val FNV_OFFSET = -3750763034362895579L
+    private const val FNV_PRIME = 1099511628211L
+    private const val SEPARATOR_SALT = 0x1FL
+    private const val SYLLABLE_SALT = 0x20L
     private val HANZI_SEPARATOR = '!'.code.toByte()
 }
 
-/** libime 二进制容器头读取与 zstd 解压。 */
+/** libime 二进制容器头读取、zstd 解压与临时文件映射。 */
 internal object LibimeBinFormat {
 
     const val MAGIC: Int = 0x000fc613
@@ -110,14 +177,54 @@ internal object LibimeBinFormat {
 
     private const val VERSION_LEGACY = 1
     private const val VERSION_ZSTD = 2
-    private const val MAX_DATRIE_BYTES = 256 * 1024 * 1024
+    private const val MAX_DATRIE_BYTES = 256L * 1024 * 1024
     private const val ZSTD_BUFFER_BYTES = 64 * 1024
 
     fun readMagic(bytes: ByteArray): Int =
         if (bytes.size >= 4) readInt32BigEndian(bytes, 0) else 0
 
-    /** 校验文件头并返回未压缩的 DATrie 字节流。 */
+    /** 校验文件头并返回未压缩的 DATrie 字节流（单测/小文件用，大词库走 [withDatrie]）。 */
     fun readDatrie(bytes: ByteArray): ByteArray {
+        val version = versionOf(bytes)
+        return when (version) {
+            VERSION_LEGACY -> bytes.copyOfRange(HEADER_BYTES, bytes.size)
+            else -> unzstd(bytes, HEADER_BYTES)
+        }
+    }
+
+    /**
+     * 把 DATrie 落到 [workDir] 下的临时文件再映射成只读 [ByteBuffer]。
+     *
+     * 堆里只留 [bytes] 本身（≤ 64 MB 上限），解压结果与节点数组都以文件页
+     * 缓存的形式访问，不会再占一份等效大小的 java 堆。
+     */
+    fun <T> withDatrie(bytes: ByteArray, workDir: File, block: (ByteBuffer) -> T): T {
+        val version = versionOf(bytes)
+        val work = createWorkFile(workDir)
+        try {
+            when (version) {
+                VERSION_LEGACY -> writeRaw(bytes, work)
+                else -> unzstdToFile(bytes, work)
+            }
+            if (work.length() < HEADER_BYTES) corrupt("libime 词库解压后为空")
+            val channel = FileChannel.open(work.toPath(), StandardOpenOption.READ)
+            val mapped = try {
+                channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+            } finally {
+                channel.close()
+            }
+            return block(mapped)
+        } finally {
+            // Linux/Android 上映射仍在时删除文件是安全的：页缓存在映射释放前保持有效。
+            runCatching { work.delete() }
+        }
+    }
+
+    /** 解析器自带的兜底临时目录（单测或没有 cacheDir 的场景）。 */
+    fun fallbackWorkDir(): File =
+        File(System.getProperty("java.io.tmpdir") ?: ".").takeIf { it.isDirectory } ?: File(".")
+
+    private fun versionOf(bytes: ByteArray): Int {
         if (bytes.size < HEADER_BYTES) {
             corrupt("文件太小，不是有效的 libime 二进制词库")
         }
@@ -126,9 +233,59 @@ internal object LibimeBinFormat {
             corrupt("不是 libime 二进制词库：magic=0x%08x".format(magic))
         }
         return when (val version = readInt32BigEndian(bytes, 4)) {
-            VERSION_LEGACY -> bytes.copyOfRange(HEADER_BYTES, bytes.size)
-            VERSION_ZSTD -> unzstd(bytes, HEADER_BYTES)
+            VERSION_LEGACY, VERSION_ZSTD -> version
             else -> corrupt("不支持的 libime 二进制版本：${version.toLong() and 0xffffffffL}")
+        }
+    }
+
+    private fun createWorkFile(workDir: File): File {
+        val dir = workDir.takeIf { it.isDirectory || runCatching { it.mkdirs() }.getOrDefault(false) }
+            ?: fallbackWorkDir()
+        return try {
+            Files.createTempFile(dir.toPath(), "xime-libime-", ".datrie").toFile()
+        } catch (e: IOException) {
+            File(dir, "xime-libime-${System.nanoTime()}.datrie").also { it.createNewFile() }
+        }
+    }
+
+    private fun writeRaw(bytes: ByteArray, target: File) {
+        try {
+            FileOutputStream(target).use { out ->
+                out.write(bytes, HEADER_BYTES, bytes.size - HEADER_BYTES)
+            }
+        } catch (e: IOException) {
+            corrupt("libime 词库写入临时文件失败：${e.message ?: "磁盘不可写"}")
+        }
+    }
+
+    /** 解压时直接写文件；超过上限立刻中止，避免磁盘被写爆。 */
+    private fun unzstdToFile(bytes: ByteArray, target: File) {
+        try {
+            ZstdInputStream(
+                ByteArrayInputStream(bytes, HEADER_BYTES, bytes.size - HEADER_BYTES),
+            ).setContinuous(true).use { stream ->
+                FileOutputStream(target).use { out ->
+                    val buffer = ByteArray(ZSTD_BUFFER_BYTES)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_DATRIE_BYTES) {
+                            corrupt("libime 词库解压后超过上限：$MAX_DATRIE_BYTES 字节")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+        } catch (e: LexiconFormatException) {
+            throw e
+        } catch (e: IOException) {
+            corrupt("zstd 解压失败：${e.message ?: "压缩数据损坏"}")
+        } catch (e: RuntimeException) {
+            corrupt("zstd 解压失败：${e.message ?: "压缩数据损坏"}")
+        } catch (e: UnsatisfiedLinkError) {
+            corrupt("当前设备缺少 zstd 运行库：${e.message ?: "native 加载失败"}")
         }
     }
 
@@ -168,17 +325,18 @@ internal object LibimeBinFormat {
 }
 
 /**
- * libime `DATrie<float>` 的只读移植（cedar 双数组 Trie）。
+ * libime `DATrie<float>` 的只读移植（cedar 双数组 Trie），数组直接读映射文件。
  *
  * 只保留 Load / Enumerate 路径：构建期的 block 链表与 bhead 只校验长度后跳过，
  * 遍历只用 `base`、`check`、`sibling`、`child` 与 `tail`。
  */
 internal class CedarFloatTrie private constructor(
-    private val tail: ByteArray,
-    private val base: IntArray,
-    private val check: IntArray,
-    private val sibling: ByteArray,
-    private val child: ByteArray,
+    private val data: ByteBuffer,
+    private val nodeCount: Int,
+    private val tailBase: Int,
+    private val tailLength: Int,
+    private val nodesBase: Int,
+    private val flagsBase: Int,
 ) {
 
     private class Cursor(
@@ -187,12 +345,10 @@ internal class CedarFloatTrie private constructor(
         var length: Int = 0,
     )
 
-    private val size: Int get() = base.size
-
     /** 按 cedar 的 DFS 顺序枚举全部键值；值保存的是 float 位模式。 */
     fun entries(): Sequence<Pair<ByteArray, Float>> = sequence {
         val cursor = Cursor()
-        val maxSteps = size.toLong() * 4L + 1024L
+        val maxSteps = nodeCount.toLong() * 4L + 1024L
         var steps = 0L
         var raw = begin(cursor)
         while (raw != NO_PATH) {
@@ -266,18 +422,20 @@ internal class CedarFloatTrie private constructor(
         var to = cursor.index
         val offset = cursor.offset
         if (offset != 0) {
-            var tailLength = strLen(-baseAt(to))
-            if (length > tailLength) {
-                length -= tailLength
+            var segment = strLen(-baseAt(to))
+            if (length > segment) {
+                length -= segment
             } else {
-                tailLength = length
+                segment = length
                 length = 0
             }
-            val start = offset - tailLength
-            if (start < 0 || start + tailLength > tail.size) {
+            val start = offset - segment
+            if (start < 0 || start + segment > tailLength) {
                 corrupt("DATrie tail 越界")
             }
-            System.arraycopy(tail, start, key, length, tailLength)
+            for (index in 0 until segment) {
+                key[length + index] = tailByte(start + index)
+            }
         }
         while (length > 0) {
             length--
@@ -289,69 +447,41 @@ internal class CedarFloatTrie private constructor(
     }
 
     private fun strLen(offset: Int): Int {
-        if (offset < 0 || offset >= tail.size) {
+        if (offset < 0 || offset >= tailLength) {
             corrupt("DATrie tail 偏移越界：$offset")
         }
         var length = 0
-        while (offset + length < tail.size) {
-            if (tail[offset + length].toInt() == 0) return length
+        while (offset + length < tailLength) {
+            if (tailByte(offset + length).toInt() == 0) return length
             length++
         }
         corrupt("DATrie tail 字符串未结束")
     }
 
     private fun loadTailValue(offset: Int): Int {
-        if (offset < 0 || offset + VALUE_SIZE > tail.size) {
+        if (offset < 0 || offset + VALUE_SIZE > tailLength) {
             corrupt("DATrie tail 词频越界：$offset")
         }
-        return (tail[offset].toInt() and 0xff) or
-            ((tail[offset + 1].toInt() and 0xff) shl 8) or
-            ((tail[offset + 2].toInt() and 0xff) shl 16) or
-            ((tail[offset + 3].toInt() and 0xff) shl 24)
+        return (tailByte(offset).toInt() and 0xff) or
+            ((tailByte(offset + 1).toInt() and 0xff) shl 8) or
+            ((tailByte(offset + 2).toInt() and 0xff) shl 16) or
+            ((tailByte(offset + 3).toInt() and 0xff) shl 24)
     }
+
+    private fun tailByte(offset: Int): Byte = data.get(tailBase + offset)
 
     private fun baseAt(node: Int): Int =
-        if (node in base.indices) base[node] else corrupt("DATrie 节点越界：$node")
+        if (node in 0 until nodeCount) data.getInt(nodesBase + node * 8) else corrupt("DATrie 节点越界：$node")
 
     private fun checkAt(node: Int): Int =
-        if (node in check.indices) check[node] else corrupt("DATrie 节点越界：$node")
+        if (node in 0 until nodeCount) data.getInt(nodesBase + node * 8 + 4) else corrupt("DATrie 节点越界：$node")
 
+    /** 每个节点两个字节，按 (sibling, child) 交错存放。 */
     private fun siblingAt(node: Int): Int =
-        if (node in sibling.indices) sibling[node].toInt() and 0xff else corrupt("DATrie 节点越界：$node")
+        if (node in 0 until nodeCount) data.get(flagsBase + node * 2).toInt() and 0xff else corrupt("DATrie 节点越界：$node")
 
     private fun childAt(node: Int): Int =
-        if (node in child.indices) child[node].toInt() and 0xff else corrupt("DATrie 节点越界：$node")
-
-    private class Reader(private val data: ByteArray) {
-        private var position = 0
-
-        fun readInt32(): Int {
-            if (data.size - position < 4) corrupt("DATrie 数据提前结束")
-            val value = ((data[position].toInt() and 0xff) shl 24) or
-                ((data[position + 1].toInt() and 0xff) shl 16) or
-                ((data[position + 2].toInt() and 0xff) shl 8) or
-                (data[position + 3].toInt() and 0xff)
-            position += 4
-            return value
-        }
-
-        fun readByte(): Byte {
-            if (position >= data.size) corrupt("DATrie 数据提前结束")
-            return data[position++]
-        }
-
-        fun readBytes(count: Int): ByteArray {
-            if (count < 0 || count > data.size - position) corrupt("DATrie 数据提前结束")
-            val out = data.copyOfRange(position, position + count)
-            position += count
-            return out
-        }
-
-        fun skip(count: Int) {
-            if (count < 0 || count > data.size - position) corrupt("DATrie 数据提前结束")
-            position += count
-        }
-    }
+        if (node in 0 until nodeCount) data.get(flagsBase + node * 2 + 1).toInt() and 0xff else corrupt("DATrie 节点越界：$node")
 
     companion object {
         private const val VALUE_SIZE = 4
@@ -364,10 +494,10 @@ internal class CedarFloatTrie private constructor(
         private const val MAX_KEY_BYTES = 4096
 
         /** 读取 DATrie 序列化数据；长度或节点数不符立即失败。 */
-        fun load(data: ByteArray): CedarFloatTrie {
-            val reader = Reader(data)
-            val tailLength = reader.readInt32()
-            val nodeCount = reader.readInt32()
+        fun load(data: ByteBuffer): CedarFloatTrie {
+            if (data.capacity() < 8) corrupt("DATrie 数据提前结束")
+            val tailLength = data.getInt(0)
+            val nodeCount = data.getInt(4)
 
             if (tailLength < VALUE_SIZE || tailLength > MAX_TAIL_BYTES) {
                 corrupt("DATrie tail 长度异常：$tailLength")
@@ -379,27 +509,21 @@ internal class CedarFloatTrie private constructor(
             val expected = 8L + tailLength.toLong() +
                 nodeCount.toLong() * 8L + 12L +
                 nodeCount.toLong() * 2L + blockCount.toLong() * BLOCK_BYTES
-            if (expected != data.size.toLong()) {
-                corrupt("DATrie 长度不符：期望 $expected 字节，实际 ${data.size} 字节")
+            if (expected != data.capacity().toLong()) {
+                corrupt("DATrie 长度不符：期望 $expected 字节，实际 ${data.capacity()} 字节")
             }
 
-            val tail = reader.readBytes(tailLength)
-            val base = IntArray(nodeCount)
-            val check = IntArray(nodeCount)
-            for (index in 0 until nodeCount) {
-                base[index] = reader.readInt32()
-                check[index] = reader.readInt32()
-            }
-            // bheadF/bheadC/bheadO 与 block 链表只用于构建期节点分配，遍历不读取。
-            reader.skip(12)
-            val sibling = ByteArray(nodeCount)
-            val child = ByteArray(nodeCount)
-            for (index in 0 until nodeCount) {
-                sibling[index] = reader.readByte()
-                child[index] = reader.readByte()
-            }
-            reader.skip(blockCount * BLOCK_BYTES)
-            return CedarFloatTrie(tail, base, check, sibling, child)
+            val nodesBase = 8 + tailLength
+            // bheadF/bheadC/bheadO（12 字节）只用于构建期节点分配，遍历不读取。
+            val flagsBase = nodesBase + nodeCount * 8 + 12
+            return CedarFloatTrie(
+                data = data,
+                nodeCount = nodeCount,
+                tailBase = 8,
+                tailLength = tailLength,
+                nodesBase = nodesBase,
+                flagsBase = flagsBase,
+            )
         }
     }
 }

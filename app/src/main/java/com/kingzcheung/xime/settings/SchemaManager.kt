@@ -1030,8 +1030,8 @@ object SchemaManager {
             }
             return savePlainImport(context, name, head, inputStream, autoEnable)
         }
-        val bytes = try {
-            readAllWithHead(head, inputStream, parser.maxBytes)
+        val work = try {
+            readAllToWorkFile(context, head, inputStream, parser.maxBytes)
         } catch (e: Exception) {
             return ImportResult(
                 false,
@@ -1043,6 +1043,25 @@ object SchemaManager {
             message = tr(R.string.s_daorushibai_2, tr(R.string.s_ciku_wenjianguoda)),
             kind = ImportKind.LEXICON,
         )
+        // 先落到临时文件再按确切长度读进 byte[]：直接 ByteArrayOutputStream 边读边长，
+        // 关闭时还要再拷一份，64 MB 的词库峰值会顶到 128 MB，大词库导入容易 OOM。
+        val bytes = try {
+            work.readBytes()
+        } catch (e: OutOfMemoryError) {
+            return ImportResult(
+                false,
+                message = tr(R.string.s_ciku_neicunbuzu),
+                kind = ImportKind.LEXICON,
+            )
+        } catch (e: Exception) {
+            return ImportResult(
+                false,
+                message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+                kind = ImportKind.LEXICON,
+            )
+        } finally {
+            runCatching { work.delete() }
+        }
         return importLexiconFile(context, name, bytes, parser, schemeIds)
     }
 
@@ -1072,7 +1091,13 @@ object SchemaManager {
         return ImportResult(true, installedDirect = true, kind = configKind(name))
     }
 
-    /** 已注册的词库格式：解析字节 -> 派生词典管线。 */
+    /**
+     * 已注册的词库格式：边解析边写派生词典。
+     *
+     * 不再先 `parse` 出全量词条再入库——大词库（Fcitx5 `.dict` 动辄上百万条）
+     * 那样做会在 256 MB 堆上直接 OOM。解析器按 [LexiconParser.parseStreaming]
+     * 把词条逐条写进 `.dict.yaml`，记录里的条数由写者自己统计。
+     */
     private suspend fun importLexiconFile(
         context: Context,
         name: String,
@@ -1080,31 +1105,24 @@ object SchemaManager {
         parser: LexiconParser,
         schemeIds: List<String>,
     ): ImportResult {
-        val parsed = try {
-            parser.parse(name, bytes)
-        } catch (e: LexiconFormatException) {
+        val result = try {
+            ImportedDictManager.importLexiconStream(
+                context = context,
+                sourceName = name,
+                schemeIds = schemeIds,
+                // 网页 / URL 等入口没有方案选择器：先入库，等用户到「词库管理」里挂载。
+                allowUnbound = schemeIds.isEmpty(),
+            ) { writer ->
+                parser.parseStreaming(name, bytes, context.cacheDir, writer)
+            }
+        } catch (e: OutOfMemoryError) {
             return ImportResult(
                 false,
-                message = tr(
-                    R.string.s_daorushibai_2,
-                    tr(R.string.s_ciku_geshibuzhengque, e.message ?: ""),
-                ),
-            )
-        } catch (e: Exception) {
-            return ImportResult(
-                false,
-                message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+                message = tr(R.string.s_ciku_neicunbuzu),
+                kind = ImportKind.LEXICON,
             )
         }
-
-        return ImportedDictManager.importLexicon(
-            context = context,
-            parsed = parsed,
-            sourceName = name,
-            schemeIds = schemeIds,
-            // 网页 / URL 等入口没有方案选择器：先入库，等用户到「词库管理」里挂载。
-            allowUnbound = schemeIds.isEmpty(),
-        ).fold(
+        return result.fold(
             onSuccess = { record ->
                 val schemeId = record.attachedSchemas.firstOrNull()
                 val message = if (schemeId == null) {
@@ -1128,11 +1146,21 @@ object SchemaManager {
             onFailure = { e ->
                 ImportResult(
                     false,
-                    message = tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai)),
+                    message = lexiconFailureMessage(e),
                     kind = ImportKind.LEXICON,
                 )
             },
         )
+    }
+
+    /** 词库导入失败文案：内存不足 / 格式不对 / 其它。 */
+    private fun lexiconFailureMessage(e: Throwable): String = when (e) {
+        is OutOfMemoryError -> tr(R.string.s_ciku_neicunbuzu)
+        is LexiconFormatException -> tr(
+            R.string.s_daorushibai_2,
+            tr(R.string.s_ciku_geshibuzhengque, e.message ?: ""),
+        )
+        else -> tr(R.string.s_daorushibai_2, e.message ?: tr(R.string.s_daorushibai))
     }
 
     /** 先写已经读出的探测字节，再续写剩余内容。 */
@@ -1265,24 +1293,49 @@ object SchemaManager {
         return buffer.toByteArray()
     }
 
-    /** 头部 + 剩余内容；超过 [limit] 返回 null。 */
-    private fun readAllWithHead(head: ByteArray, input: InputStream, limit: Int): ByteArray? {
+    /**
+     * 头部 + 剩余内容先落到缓存目录的临时文件；超过 [limit] 返回 null。
+     *
+     * 之所以不直接拼 `ByteArrayOutputStream`：边读边长时内部数组会翻倍扩容，
+     * 转 byte[] 时再拷一份，64 MB 的词库峰值能顶到 128 MB，大词库导入会 OOM。
+     * 落文件后按确切长度读，堆上只有一份。
+     */
+    private fun readAllToWorkFile(
+        context: Context,
+        head: ByteArray,
+        input: InputStream,
+        limit: Int,
+    ): File? {
         if (head.size > limit) {
             input.closeQuietly()
             return null
         }
-        val buffer = ByteArrayOutputStream(head.size + 64 * 1024)
-        buffer.write(head)
-        input.use { stream ->
-            val chunk = ByteArray(64 * 1024)
-            while (true) {
-                val read = stream.read(chunk)
-                if (read < 0) break
-                if (buffer.size() + read > limit) return null
-                buffer.write(chunk, 0, read)
+        val dir = context.cacheDir.takeIf { it.isDirectory || it.mkdirs() }
+            ?: context.filesDir
+        val work = File.createTempFile("xime-lexicon-", ".tmp", dir)
+        try {
+            FileOutputStream(work).use { output ->
+                output.write(head)
+                input.use { stream ->
+                    val chunk = ByteArray(64 * 1024)
+                    var total = head.size.toLong()
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > limit) {
+                            work.delete()
+                            return null
+                        }
+                        output.write(chunk, 0, read)
+                    }
+                }
             }
+        } catch (e: Exception) {
+            work.delete()
+            throw e
         }
-        return buffer.toByteArray()
+        return work
     }
 
     private fun InputStream.closeQuietly() {

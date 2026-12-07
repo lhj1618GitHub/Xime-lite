@@ -54,7 +54,8 @@ object ImportManager {
         ".schema.yaml", ".dict.yaml", ".yaml", ".yml",
         ".gram",
         ".zip", ".tar.gz", ".tgz",
-        ".scel", ".bdict", ".bin", ".dict", ".txt",
+        ".scel", ".qcel", ".qpyd", ".bdict", ".bcd", ".dctx",
+        ".bin", ".dict", ".txt",
         ".jpg", ".jpeg", ".png",
         ".ttf", ".otf", ".woff", ".woff2",
     )

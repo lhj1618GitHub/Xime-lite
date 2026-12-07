@@ -7,7 +7,10 @@ import com.kingzcheung.xime.i18n.tr
 import com.kingzcheung.xime.scheme.SchemeDeployer
 import com.kingzcheung.xime.scheme.SchemeFiles
 import com.kingzcheung.xime.lexicon.LexiconCodeSystem
+import com.kingzcheung.xime.lexicon.LexiconEntry
+import com.kingzcheung.xime.lexicon.LexiconEntrySink
 import com.kingzcheung.xime.lexicon.LexiconFormats
+import com.kingzcheung.xime.lexicon.LexiconStreamResult
 import com.kingzcheung.xime.data.db.ImportedLexiconDao
 import com.kingzcheung.xime.data.db.ImportedLexiconEntity
 import com.kingzcheung.xime.data.db.XimeDatabase
@@ -112,18 +115,91 @@ object ImportedDictManager {
 
         Log.i(TAG, "import ${parsed.formatId}: entries=${parsed.entries.size}, " +
             "schemes=$selected")
-        val entries = parsed.entries.map { DictEntry(it.word, it.code, it.weight) }
         importEntries(
             context = context,
-            entries = entries,
             sourceName = sourceName,
             schemeIds = selected,
             namespaces = namespaces,
-            parsedFormatId = parsed.formatId,
-            parsedFormatName = parsed.formatName,
-            parsedCodeSystem = parsed.codeSystem.name,
+            writeContent = { file, id ->
+                writeDictYaml(file, id, parsed.entries, sourceName)
+                ContentStats(
+                    entryCount = parsed.entries.size,
+                    formatId = parsed.formatId,
+                    formatName = parsed.formatName,
+                    codeSystem = parsed.codeSystem,
+                )
+            },
         )
     }
+
+    /**
+     * 边解析边导入：解析器把词条逐条写进派生词典，全程不保留整库词条。
+     *
+     * 大词库（如 Fcitx5/libime 的 `.dict`，几十万到上百万条）在 256 MB 堆上
+     * 一次性 map 成 [DictEntry] 列表必然 OOM，所以导入入口走这里而不是
+     * [importLexicon]。失败时派生词典会删掉，不留下半成品。
+     *
+     * @param writeEntries 打开写者后由调用方驱动解析；返回值里的条数用于记录与提示。
+     */
+    suspend fun importLexiconStream(
+        context: Context,
+        sourceName: String,
+        schemeIds: List<String>,
+        allowUnbound: Boolean = false,
+        writeEntries: (LexiconWriter) -> LexiconStreamResult,
+    ): Result<ImportedDict> = runCatching {
+        val selected = schemeIds.distinct()
+        if (selected.isEmpty() && !allowUnbound) {
+            throw IOException(tr(R.string.s_ciku_xuanzefangan))
+        }
+        val namespaces = if (selected.isEmpty()) emptyMap() else resolveNamespaces(context, selected)
+
+        importEntries(
+            context = context,
+            sourceName = sourceName,
+            schemeIds = selected,
+            namespaces = namespaces,
+            writeContent = { file, id ->
+                val stats = file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    writeDictHeader(writer, id, sourceName)
+                    writeEntries(LexiconWriter(writer))
+                }
+                Log.i(TAG, "stream ${stats.formatId}: entries=${stats.entryCount}, schemes=$selected")
+                ContentStats(
+                    entryCount = stats.entryCount,
+                    formatId = stats.formatId,
+                    formatName = stats.formatName,
+                    codeSystem = stats.codeSystem,
+                    skipped = stats.skipped,
+                    duplicates = stats.duplicates,
+                )
+            },
+        )
+    }
+
+    /** 词条逐条写入派生词典；实现 [LexiconEntrySink]，可直接交给解析器。 */
+    class LexiconWriter internal constructor(private val out: Appendable) : LexiconEntrySink {
+
+        var count: Int = 0
+            private set
+
+        override fun accept(entry: LexiconEntry) {
+            out.append(entry.word).append('\t').append(entry.code)
+            out.append('\t').append(entry.weight.toString())
+            out.append('\n')
+            count++
+        }
+    }
+
+    /** 派生词典写完后回填给记录/提示的统计。 */
+    internal data class ContentStats(
+        val entryCount: Int,
+        val formatId: String,
+        val formatName: String,
+        val codeSystem: LexiconCodeSystem,
+        val skipped: Int = 0,
+        val duplicates: Int = 0,
+    )
 
     /**
      * 方案包安装/切换后对齐绑定。
@@ -255,21 +331,39 @@ object ImportedDictManager {
 
                 // 方案原文件里声明的 packs 可能指向不存在的词典（如 pinyin_simp 的
                 // user_simp）。这种悬空项排在最前会让 librime 的 pack 循环丢掉
-                // syllabary，导致后面导入词库编出 0 条目表；不碰原 schema，
-                // 在 custom.yaml 里改成显式覆盖 packs，只保留有源文件的那几项。
+                // syllabary，导致后面导入词库编出 0 条目表甚至干脆不落盘；
+                // 不碰原 schema，在 custom.yaml 里改成显式覆盖 packs，只保留有源文件的那几项。
                 val schemaFile = File(rimeDir, "$schemeId.schema.yaml")
                 val declared = if (schemaFile.isFile) {
                     parsePacks(schemaFile.readText(Charsets.UTF_8), namespace)
                 } else {
                     emptyList()
                 }
-                val validDeclared = declared.filter { File(rimeDir, "$it.dict.yaml").isFile }
-                val hasDangling = validDeclared.size != declared.size
-                val finalPacks = if (hasDangling) {
-                    (validDeclared + packs).distinct()
+                val validDeclared = declared.filter { hasPackSource(rimeDir, it) }
+                // custom.yaml 里已有的（用户自己加或旧版本留下的）项也要留住，
+                // 但同样必须过滤掉没有源文件/预编译表的项。
+                val existingCustom = original
+                    ?.let { packsInCustom(it, namespace) }
+                    // app 自己导入的项由 records 决定（停用/删除要能真正摘掉），
+                    // 从文件里读到的不作数。
+                    ?.filter { !it.startsWith(PACK_PREFIX) }
+                    ?.filter { hasPackSource(rimeDir, it) }
+                    ?: emptyList()
+                val imported = packs.filter { hasPackSource(rimeDir, it) }
+
+                // 九键方案的个人词库 pack（user_<方案>）由 librime-t9 模块专管：
+                // 它会在部署前检查 custom.yaml 的 translator/packs，只要首项不是
+                // user_ 开头的合法名，就会删掉整段 packs 并改写成只剩 user_xxx ——
+                // 导入词库的 pack 因此丢失，编译不出 .table.bin。这里主动把
+                // user_<方案> 放到首位，让模块判定为「合法保留」。
+                val t9Pack = if (isT9LikeSchema(rimeDir, schemeId)) {
+                    ensurePackDictStub(rimeDir, t9UserPackName(schemeId))
+                    t9UserPackName(schemeId)
                 } else {
-                    packs
+                    null
                 }
+                val finalPacks = (listOfNotNull(t9Pack) + validDeclared + existingCustom + imported)
+                    .distinct()
 
                 if (original == null && finalPacks.isEmpty()) continue
                 backups += CustomBackup(custom, original)
@@ -279,7 +373,7 @@ object ImportedDictManager {
                         original ?: "",
                         namespace,
                         finalPacks,
-                        replacePacks = hasDangling,
+                        replacePacks = true,
                     ),
                     Charsets.UTF_8,
                 )
@@ -300,6 +394,66 @@ object ImportedDictManager {
                 backup.file.writeText(original, Charsets.UTF_8)
             }
         }
+    }
+
+    /** pack 有可编译的来源：源词典或已编译好的表，二者有其一时 librime 不会跳过。 */
+    private fun hasPackSource(rimeDir: File, packName: String): Boolean =
+        File(rimeDir, "$packName.dict.yaml").isFile ||
+            File(rimeDir, "$packName.table.bin").isFile ||
+            File(rimeDir, "build/$packName.table.bin").isFile
+
+    /** 与 librime-t9 模块同口径判定九键方案：id 含 t9，或 schema_id 字段含 t9。 */
+    internal fun isT9LikeSchema(rimeDir: File, schemeId: String): Boolean {
+        if (schemeId.lowercase().contains("t9")) return true
+        val schemaFile = File(rimeDir, "$schemeId.schema.yaml")
+        val text = runCatching { schemaFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+        val line = text.lineSequence().firstOrNull {
+            it.trimStart().removePrefix("\"").startsWith("schema_id:")
+        } ?: return false
+        return line.substringAfter("schema_id:").lowercase().contains("t9")
+    }
+
+    /** 与 librime-t9 模块完全一致的个人词库名：`user_` + 仅保留字母数字下划线。 */
+    internal fun t9UserPackName(schemeId: String): String =
+        "user_" + schemeId.replace(Regex("[^A-Za-z0-9_]"), "_")
+
+    /** 补齐个人词库源文件（空表头），否则 librime 会把该 pack 判为缺失。 */
+    internal fun ensurePackDictStub(rimeDir: File, packName: String): File {
+        val file = File(rimeDir, "$packName.dict.yaml")
+        if (!file.isFile) {
+            file.parentFile?.mkdirs()
+            file.writeText(
+                "# Rime dict\n---\nname: $packName\nversion: '1.0'\n" +
+                    "sort: original\nuse_preset_vocabulary: false\n...\n",
+                Charsets.UTF_8,
+            )
+        }
+        return file
+    }
+
+    /**
+     * 部署前把各方案的 packs 块规范成单一 `translator/packs` 列表（幂等）。
+     *
+     * 覆盖三种历史遗留：
+     * 1. 旧版本写的 `translator/packs/+` 追加块——librime-t9 模块会把它当成畸形
+     *    并删掉整段，九键导入的 pack 因此丢失；
+     * 2. 模块删改后残留的孤立 `- xime_import_xxx` 行，会让 custom.yaml 变成非法
+     *    YAML，连带丢掉 t9_processor 等补丁；
+     * 3. 指向不存在词典的悬空 pack，会让后续 pack 全部编不出表。
+     */
+    suspend fun ensureCanonicalPacks(context: Context) {
+        val rimeDir = SchemaManager.getRimeDir(context)
+        val records = list(context)
+        val schemes = LinkedHashSet<String>()
+        records.forEach { schemes += it.attachedSchemas }
+        // 九键方案即使没有导入词库也要过一次，修复被模块改坏的文件。
+        SchemeFiles.installedSchemaIds(rimeDir)
+            .filter { isT9LikeSchema(rimeDir, it) }
+            .forEach { schemes += it }
+        if (schemes.isEmpty()) return
+        runCatching {
+            applyPacksForSchemes(context, schemes, records)
+        }.onFailure { FileLogger.w(TAG, "canonicalize packs failed: ${it.message}") }
     }
 
     /** 已导入的词库（Room 元数据 + 文件索引）。 */
@@ -354,24 +508,27 @@ object ImportedDictManager {
     internal fun writeDictYaml(
         file: File,
         id: String,
+        entries: List<LexiconEntry>,
+        sourceName: String = "",
+    ) {
+        file.bufferedWriter(Charsets.UTF_8).use { writer ->
+            writeDictHeader(writer, id, sourceName)
+            for (entry in entries) {
+                writer.append(entry.word).append('\t').append(entry.code)
+                writer.append('\t').append(entry.weight.toString())
+                writer.append('\n')
+            }
+        }
+    }
+
+    private fun writeDictYamlLegacy(
+        file: File,
+        id: String,
         entries: List<DictEntry>,
         sourceName: String = "",
     ) {
-        require(id.matches(Regex("[A-Za-z0-9_-]+"))) { "非法词库名：$id" }
         file.bufferedWriter(Charsets.UTF_8).use { writer ->
-            writer.append("# Rime dictionary\n")
-            writer.append("# encoding: utf-8\n")
-            sourceName.trim().takeIf { it.isNotEmpty() }?.let {
-                writer.append("# imported from: ")
-                    .append(it.replace('\n', ' ').replace('\r', ' '))
-                    .append('\n')
-            }
-            writer.append("---\n")
-            writer.append("name: ").append(id).append('\n')
-            writer.append("version: \"1\"\n")
-            writer.append("sort: by_weight\n")
-            writer.append("use_preset_vocabulary: false\n")
-            writer.append("...\n")
+            writeDictHeader(writer, id, sourceName)
             for (entry in entries) {
                 writer.append(entry.word).append('\t').append(entry.code)
                 entry.weight?.let { writer.append('\t').append(it.toString()) }
@@ -380,35 +537,60 @@ object ImportedDictManager {
         }
     }
 
+    /** 派生词典的固定头部；[id] 同时校验防止路径注入。 */
+    private fun writeDictHeader(writer: Appendable, id: String, sourceName: String) {
+        require(id.matches(Regex("[A-Za-z0-9_-]+"))) { "非法词库名：$id" }
+        writer.append("# Rime dictionary\n")
+        writer.append("# encoding: utf-8\n")
+        sourceName.trim().takeIf { it.isNotEmpty() }?.let {
+            writer.append("# imported from: ")
+                .append(it.replace('\n', ' ').replace('\r', ' '))
+                .append('\n')
+        }
+        writer.append("---\n")
+        writer.append("name: ").append(id).append('\n')
+        writer.append("version: \"1\"\n")
+        writer.append("sort: by_weight\n")
+        writer.append("use_preset_vocabulary: false\n")
+        writer.append("...\n")
+    }
+
     /**
      * 写入/替换 app 托管的 packs 块。保留 custom.yaml 里用户自己的内容。
      * [packNames] 为空时只移除托管块。
+     *
+     * 这里独占 `<namespace>/packs` 这个键：先摘掉所有历史写法
+     * （`packs`、`packs/+`、块列表、行内列表、以及模块删改后残留的孤立列表项），
+     * 再写一份唯一的显式列表。否则 custom.yaml 会出现重复键或非法 YAML，
+     * 整个文件被 Rime 丢弃，导入的 pack 就不会被编译。
      */
     internal fun upsertManagedPackBlock(
         original: String,
         namespace: String,
         packNames: List<String>,
-        /** true = 直接覆盖 `packs`；false = 追加到现有 `packs`。 */
+        /** true = [packNames] 即最终列表；false = 追加到文件里已有的项。 */
         replacePacks: Boolean = false,
     ): String {
         val without = removeManagedBlock(original)
-        val cleaned = without.trimEnd()
-        if (packNames.isEmpty()) {
-            return if (cleaned.isBlank()) "" else "$cleaned\n"
+        val stripped = stripPacksDeclarations(without, namespace)
+        val merged = if (replacePacks) {
+            packNames
+        } else {
+            packNames + stripped.names
+        }.distinct()
+        val cleaned = stripped.text.trimEnd()
+        if (merged.isEmpty()) {
+            return cleanupPatchTail(cleaned)
         }
-        packNames.forEach {
+        merged.forEach {
             require(it.matches(Regex("[A-Za-z0-9_-]+"))) { "非法 packs 项：$it" }
         }
 
-        val key = if (replacePacks) {
-            "\"$namespace/packs\""
-        } else {
-            "\"$namespace/packs/+\""
-        }
+        val key = "\"$namespace/packs\""
         val block = buildString {
             append("  ").append(BLOCK_START).append('\n')
             append("  ").append(key).append(":\n")
-            packNames.distinct().forEach { append("    - ").append(it).append('\n') }
+            merged.forEach { append("    - ").append(it).append('\n') }
             append("  ").append(BLOCK_END)
         }
 
@@ -425,6 +607,67 @@ object ImportedDictManager {
         val insertAt = patchLine.range.last + 1
         return base.substring(0, insertAt) + "\n" + block + base.substring(insertAt) + "\n"
     }
+
+    /** `patch:` 下面已无内容时收尾，避免留下悬空的空映射。 */
+    private fun cleanupPatchTail(text: String): String =
+        if (text.isBlank()) "" else "$text\n"
+
+    internal data class PackStrip(val text: String, val names: List<String>)
+
+    /** 摘掉 custom.yaml 里所有 `<namespace>/packs` 声明，收集其中的词库名。 */
+    internal fun stripPacksDeclarations(text: String, namespace: String): PackStrip {
+        if (text.isBlank()) return PackStrip("", emptyList())
+        val lines = text.lines().toMutableList()
+        val names = ArrayList<String>()
+        val drop = BooleanArray(lines.size)
+        val keyRegex = Regex(
+            "^[ \\t]*\"?${Regex.escape(namespace)}/packs(?:/\\+)?\"?[ \\t]*:(.*)$"
+        )
+        for (i in lines.indices) {
+            val match = keyRegex.find(lines[i]) ?: continue
+            drop[i] = true
+            val value = match.groupValues[1].substringBefore('#').trim()
+            if (value.startsWith("[")) {
+                val inner = value.removePrefix("[").substringBefore("]")
+                inner.split(',').forEach { token ->
+                    token.trim().trim('"', '\'').takeIf { it.isNotEmpty() }?.let { names += it }
+                }
+            } else if (value.isNotEmpty()) {
+                value.trim('"', '\'').takeIf { it.isNotEmpty() }?.let { names += it }
+            } else {
+                // 块列表：吃掉紧随其后的 `- 名字` 行（含空行后的续行）。
+                var j = i + 1
+                while (j < lines.size) {
+                    val trimmed = lines[j].trim()
+                    if (trimmed.isEmpty()) {
+                        j++
+                        continue
+                    }
+                    if (!trimmed.startsWith("- ")) break
+                    trimmed.removePrefix("- ").trim().trim('"', '\'')
+                        .takeIf { it.isNotEmpty() }?.let { names += it }
+                    drop[j] = true
+                    j++
+                }
+            }
+        }
+        // 模块删掉 key 行后留下的孤立 app 词库列表项（形如 `- xime_import_xxx`），
+        // 不摘掉会让整个 custom.yaml 变成非法 YAML。
+        val orphanRegex = Regex("^[ \\t]*-[ \\t]+${Regex.escape(PACK_PREFIX)}[A-Za-z0-9_-]+[ \\t]*$")
+        for (i in lines.indices) {
+            if (!drop[i] && orphanRegex.matches(lines[i])) drop[i] = true
+        }
+        val kept = ArrayList<String>(lines.size)
+        for (i in lines.indices) if (!drop[i]) kept += lines[i]
+        val result = kept.joinToString("\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trimEnd()
+        return PackStrip(result, names.distinct())
+    }
+
+    /** 只读取 custom.yaml 里声明的词库名，不改内容。 */
+    internal fun packsInCustom(text: String, namespace: String): List<String> =
+        stripPacksDeclarations(text, namespace).names
 
     internal fun removeManagedBlock(text: String): String {
         val pattern = Regex(
@@ -536,36 +779,36 @@ object ImportedDictManager {
 
     private suspend fun importEntries(
         context: Context,
-        entries: List<DictEntry>,
         sourceName: String,
         schemeIds: List<String>,
         namespaces: Map<String, String>,
-        parsedFormatId: String,
-        parsedFormatName: String,
-        parsedCodeSystem: String,
+        writeContent: (file: File, id: String) -> ContentStats,
     ): ImportedDict {
         val rimeDir = SchemaManager.getRimeDir(context)
         val existing = list(context)
         val id = newId(rimeDir, sourceName)
         val dictFile = File(rimeDir, "$id.dict.yaml")
-        val record = ImportedDict(
-            id = id,
-            displayName = displayName(sourceName),
-            entryCount = entries.size,
-            attachedSchemas = schemeIds,
-            namespaces = namespaces,
-            createdAt = System.currentTimeMillis(),
-            formatId = parsedFormatId,
-            formatName = parsedFormatName,
-            sourceName = sourceName,
-            codeSystem = parsedCodeSystem,
-            // 未挂载的导入先停用，避免出现在「已启用」状态却没有方案可生效。
-            enabled = schemeIds.isNotEmpty(),
-        )
         val backups = mutableListOf<CustomBackup>()
         try {
             Log.i(TAG, "importEntries id=$id schemes=$schemeIds")
-            writeDictYaml(dictFile, id, entries, sourceName)
+            val content = writeContent(dictFile, id)
+            if (content.entryCount <= 0) {
+                throw IOException(tr(R.string.s_ciku_wuneirong))
+            }
+            val record = ImportedDict(
+                id = id,
+                displayName = displayName(sourceName),
+                entryCount = content.entryCount,
+                attachedSchemas = schemeIds,
+                namespaces = namespaces,
+                createdAt = System.currentTimeMillis(),
+                formatId = content.formatId,
+                formatName = content.formatName,
+                sourceName = sourceName,
+                codeSystem = content.codeSystem.name,
+                // 未挂载的导入先停用，避免出现在「已启用」状态却没有方案可生效。
+                enabled = schemeIds.isNotEmpty(),
+            )
             backups += applyPacksForSchemes(
                 context = context,
                 schemeIds = schemeIds,
@@ -575,8 +818,16 @@ object ImportedDictManager {
 
             // 未挂载时不写 packs，也不会有 table 产物；等用户绑定后再编译。
             if (schemeIds.isNotEmpty()) {
-                val deploy = SchemeDeployer.deploy(context)
-                val table = File(rimeDir, "build/$id.table.bin")
+                var deploy = SchemeDeployer.deploy(context)
+                var table = File(rimeDir, "build/$id.table.bin")
+                if (!table.isFile) {
+                    // 兜底：部署前 packs 可能被其它模块（如九键补丁）改写，
+                    // 规范化后重编一次再判定。
+                    FileLogger.w(TAG, "table missing after deploy, retry with canonical packs")
+                    runCatching { ensureCanonicalPacks(context) }
+                    deploy = SchemeDeployer.deploy(context)
+                    table = File(rimeDir, "build/$id.table.bin")
+                }
                 Log.i(TAG, "deploy ok=${deploy.ok} missing=${deploy.missingSchemas} table=${table.isFile}")
                 if (!table.isFile) {
                     // 部署返回 false 也可能只是别的方案缺产物；这里只认本词库的编译产物。
@@ -594,7 +845,8 @@ object ImportedDictManager {
 
             dao(context).upsert(record.toEntity())
             return record
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // 覆盖 OutOfMemoryError：异常中断也要删掉写了一半的派生词典。
             Log.e(TAG, "importEntries failed: ${e.message}", e)
             dictFile.delete()
             restorePacks(backups)

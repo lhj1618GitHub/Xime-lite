@@ -12,12 +12,18 @@ object LexiconFormats {
 
     private val parsers: List<LexiconParser> = listOf(
         SogouScelLexiconParser,
+        QqQcelLexiconParser,
+        QqQpydLexiconParser,
         BaiduBdictLexiconParser,
+        BaiduBcdLexiconParser,
         LibimeBinLexiconParser,
         SougouBinLexiconParser,
+        MicrosoftDctxLexiconParser,
         BaiduPinyinLexiconParser,
         LibimeTextLexiconParser,
         SogouPinyinLexiconParser,
+        // 通用文本兜底放最后：其它 .txt 解析器都不认时才轮到它。
+        UniversalTextLexiconParser,
     )
 
     /** 按扩展名认领该文件的所有格式。 */

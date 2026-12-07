@@ -305,6 +305,7 @@
     <string name="s_ciku_daoru_daiguali">已导入词库「%1$s」：%2$s 条，请到「词库管理」选择要挂载的方案</string>
     <string name="s_ciku_weiguazai">未挂载</string>
     <string name="s_ciku_wenjianguoda">词库文件过大</string>
+    <string name="s_ciku_neicunbuzu">词库太大，内存不足，导入失败；可换更精简的词库再试</string>
     <string name="s_ciku_wuneirong">词库里没有可导入的词条</string>
     <string name="s_ciku_wufanyiqi">当前方案没有可挂载的主翻译器</string>
     <string name="s_ciku_geshibuzhengque">词库格式不正确：%1$s</string>
@@ -317,7 +318,7 @@
     <string name="s_bianma_qita">其他</string>
     <string name="s_daoruciku">导入词库</string>
     <string name="s_daoruciku_jianjie">导入的外部词库，挂到方案后参与候选</string>
-    <string name="s_daoruciku_shuoming">支持搜狗 .scel/.bin、百度 .bdict/.txt、Fcitx5 .dict/.txt 等拼音词库；.txt 按内容识别。导入时选择要挂载的方案；导入后生成派生词库，不改动原方案的词典文件。</string>
+    <string name="s_daoruciku_shuoming">支持搜狗 .scel/.bin、QQ .qcel/.qpyd、百度 .bdict/.bcd、微软 .dctx、Fcitx5 .dict 等拼音词库；.txt 通用文本按内容识别。导入时选择要挂载的方案；导入后生成派生词库，不改动原方案的词典文件。</string>
     <string name="s_daoruciku_kong">还没有导入的词库</string>
     <string name="s_daoruciku_tianjia">导入词库</string>
     <string name="s_daoruciku_congwenjian">从文件导入</string>

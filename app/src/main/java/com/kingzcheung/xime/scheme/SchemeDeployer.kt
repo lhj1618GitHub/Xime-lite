@@ -1,6 +1,7 @@
 package com.kingzcheung.xime.scheme
 
 import android.content.Context
+import com.kingzcheung.xime.dictionary.ImportedDictManager
 import com.kingzcheung.xime.rime.RimeConfigHelper
 import com.kingzcheung.xime.rime.RimeEngine
 import com.kingzcheung.xime.settings.FuzzyPinyinManager
@@ -43,6 +44,9 @@ internal object SchemeDeployer {
         // 模糊拼音是用户级状态，部署前物化成各方案 custom.yaml 的托管块。
         FuzzyPinyinManager.reconcile(context)
         runBlocking { PersonalDictManager.ensureSchemaPacks(context) }
+        // 导入词库的 packs 也必须在部署前做成唯一规范块：旧版本写的 `packs/+`
+        // 会被九键补丁模块判为畸形并整段删除，改坏后连 t9_processor 补丁一起丢。
+        runBlocking { ImportedDictManager.ensureCanonicalPacks(context) }
 
         ensureEngine(context)
 

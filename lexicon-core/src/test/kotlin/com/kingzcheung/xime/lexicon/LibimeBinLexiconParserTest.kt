@@ -143,6 +143,45 @@ class LibimeBinLexiconParserTest {
         assertEquals(listOf(1_000_000, 1, 1), converted.entries.map { it.weight })
     }
 
+    @Test
+    fun `streams entries without building a list`() {
+        // 大词库导入依赖这条路径：词条只经过 sink，不留在堆上的列表里。
+        val words = ArrayList<String>()
+        val stats = LibimeBinLexiconParser.parseStreaming(
+            fileName = "web-slang.dict",
+            bytes = realSample(),
+            workDir = java.io.File(System.getProperty("java.io.tmpdir")),
+            sink = LexiconEntrySink { words += it.word },
+        )
+
+        assertEquals("libimebin", stats.formatId)
+        assertEquals(LexiconCodeSystem.PINYIN, stats.codeSystem)
+        assertEquals(423, stats.entryCount)
+        assertEquals(0, stats.skipped)
+        assertEquals(0, stats.duplicates)
+        assertEquals(423, words.size)
+        assertEquals("芭比Q了", words.first())
+        assertEquals("XX控", words.last())
+    }
+
+    @Test
+    fun `streaming reports duplicates without collecting them`() {
+        var count = 0
+        val stats = LibimeBinLexiconParser.stream(
+            sequenceOf(
+                "AA!好".toByteArray(Charsets.UTF_8) to 3.0f,
+                "AA!好".toByteArray(Charsets.UTF_8) to 3.0f,
+                "AA!".toByteArray(Charsets.UTF_8) to 3.0f,
+            ),
+            LexiconEntrySink { count++ },
+        )
+
+        assertEquals(1, stats.entryCount)
+        assertEquals(1, count)
+        assertEquals(1, stats.skipped)
+        assertEquals(1, stats.duplicates)
+    }
+
     private fun downloadedSample(): ByteArray =
         javaClass.classLoader!!.getResourceAsStream("libimebin/web-slang-downloaded.dict")!!
             .use { it.readBytes() }

@@ -48,6 +48,43 @@ object LibimeTextLexiconParser : LexiconParser {
             duplicates = built.duplicates,
         )
     }
+
+    override fun parseStreaming(
+        fileName: String,
+        bytes: ByteArray,
+        workDir: java.io.File,
+        sink: LexiconEntrySink,
+    ): LexiconStreamResult {
+        val text = TextLexiconSupport.decodeStrict(bytes, Charsets.UTF_8, Int.MAX_VALUE)
+            ?: throw LexiconFormatException("不是 UTF-8 文本，无法按 libime 文本词库解析")
+        var malformed = 0
+        val rows = sequence {
+            for (line in text.removePrefix("\uFEFF").lineSequence()) {
+                if (line.isBlank()) continue
+                val tokens = LibimeTextEscaping.tokenize(line)
+                if (tokens.size !in 2..3) {
+                    malformed++
+                    continue
+                }
+                val code = TextLexiconSupport.pinyinCode(tokens[1].split('\''))
+                if (code.isEmpty() || tokens[0].isBlank()) {
+                    malformed++
+                    continue
+                }
+                val rank = tokens.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+                yield(TextLexiconSupport.Row(tokens[0], code, TextLexiconSupport.weightOf(rank)))
+            }
+        }
+        val counts = TextLexiconSupport.stream(rows, sink)
+        return LexiconStreamResult(
+            formatId = id,
+            formatName = displayName,
+            codeSystem = LexiconCodeSystem.PINYIN,
+            entryCount = counts.entryCount,
+            skipped = counts.skipped + malformed,
+            duplicates = counts.duplicates,
+        )
+    }
 }
 
 /** fcitx `escapeForValue` / `consumeMaybeEscapedValue` 的对应实现。 */

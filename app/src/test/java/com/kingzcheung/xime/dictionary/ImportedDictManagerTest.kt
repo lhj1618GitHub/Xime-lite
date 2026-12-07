@@ -59,7 +59,7 @@ class ImportedDictManagerTest {
             packNames = listOf("xime_import_ab12cd34"),
         )
 
-        assertTrue(result.contains("\"translator/packs/+\":"))
+        assertTrue(result.contains("\"translator/packs\":"))
         assertTrue(result.contains("    - xime_import_ab12cd34"))
         assertTrue(result.contains("menu/page_size: 7"))
     }
@@ -90,7 +90,7 @@ class ImportedDictManagerTest {
             packNames = listOf("xime_import_ab12cd34", "xime_import_ff00aa11"),
         )
 
-        assertEquals(1, Regex("translator/packs/\\+").findAll(second).count())
+        assertEquals(1, Regex("\"translator/packs\":").findAll(second).count())
         assertTrue(second.contains("- xime_import_ab12cd34"))
         assertTrue(second.contains("- xime_import_ff00aa11"))
         assertTrue(second.contains("menu/page_size: 7"))
@@ -118,8 +118,8 @@ class ImportedDictManagerTest {
             packNames = listOf("xime_import_ab12cd34"),
         )
 
-        assertTrue(result.contains("\"my_translator/packs/+\":"))
-        assertFalse(result.contains("\"translator/packs/+\""))
+        assertTrue(result.contains("\"my_translator/packs\":"))
+        assertFalse(result.contains("\"translator/packs\""))
     }
 
     @Test
@@ -227,6 +227,90 @@ class ImportedDictManagerTest {
         )
 
         assertNull(ImportedDictManager.parseMainTranslator("engine:\n  translators:\n    - punct_translator\n"))
+    }
+
+    // ── 九键 packs 共存与历史损坏修复 ──
+
+    @Test
+    fun `t9 pack is placed first so the t9 patcher keeps the list`() {
+        val text = ImportedDictManager.upsertManagedPackBlock(
+            original = "patch:\n  menu/page_size: 7\n",
+            namespace = "translator",
+            packNames = listOf("user_t9_pinyin", "xime_import_ab12cd34"),
+            replacePacks = true,
+        )
+
+        val names = ImportedDictManager.packsInCustom(text, "translator")
+        assertEquals(listOf("user_t9_pinyin", "xime_import_ab12cd34"), names)
+        assertFalse(text.contains("packs/+"))
+        // 模块只看首项是否 user_ 开头，首项必须是它。
+        val firstItem = Regex("(?m)^    - ([A-Za-z0-9_-]+)$").find(text)?.groupValues?.get(1)
+        assertEquals("user_t9_pinyin", firstItem)
+    }
+
+    @Test
+    fun `upsert repairs orphan items left by the t9 patcher and keeps other patches`() {
+        // 旧版本 `packs/+` 块被 t9 模块删掉 key 行后留下的样子，
+        // 再加上模块自己追加的 packs 行与其它补丁。
+        val damaged = """
+            patch:
+              # >>> xime-imported-dicts
+                - xime_import_ab12cd34
+              # <<< xime-imported-dicts
+              "translator/packs": ["user_t9_pinyin"]
+              "engine/processors/@before 0": t9_processor
+              "t9/isDisplayOriginalPreedit": false
+        """.trimIndent() + "\n"
+
+        val text = ImportedDictManager.upsertManagedPackBlock(
+            damaged,
+            "translator",
+            listOf("user_t9_pinyin", "xime_import_ab12cd34"),
+            replacePacks = true,
+        )
+
+        assertEquals(1, Regex("translator/packs").findAll(text).count())
+        assertEquals(
+            listOf("user_t9_pinyin", "xime_import_ab12cd34"),
+            ImportedDictManager.packsInCustom(text, "translator"),
+        )
+        assertTrue(text.contains("t9_processor"))
+        assertTrue(text.contains("isDisplayOriginalPreedit"))
+        // 不再有孤立的列表项残留（托管块之外的 `- xime_import_...`）
+        val orphans = Regex("(?m)^[ \\t]*-[ \\t]+xime_import_[A-Za-z0-9_-]+[ \\t]*$")
+        val blockItems = orphans.findAll(text).count()
+        assertEquals(1, blockItems) // 只剩托管块里那一条
+    }
+
+    @Test
+    fun `packsInCustom reads block list and inline list`() {
+        val block = """
+            patch:
+              "translator/packs":
+                - a_pack
+                - b_pack
+        """.trimIndent()
+        assertEquals(listOf("a_pack", "b_pack"), ImportedDictManager.packsInCustom(block, "translator"))
+
+        val inline = """patch:
+  "translator/packs": ["c_pack", "d_pack"]
+""".trimIndent()
+        assertEquals(listOf("c_pack", "d_pack"), ImportedDictManager.packsInCustom(inline, "translator"))
+    }
+
+    @Test
+    fun `t9 detection mirrors the native patch module`() {
+        val dir = java.nio.file.Files.createTempDirectory("rime").toFile()
+        try {
+            java.io.File(dir, "pinyin_simp.schema.yaml").writeText("schema_id: pinyin_simp\n")
+            java.io.File(dir, "shuangpin.schema.yaml").writeText("schema_id: t9_pinyin\n")
+            assertFalse(ImportedDictManager.isT9LikeSchema(dir, "pinyin_simp"))
+            assertTrue(ImportedDictManager.isT9LikeSchema(dir, "shuangpin"))
+            assertTrue(ImportedDictManager.isT9LikeSchema(dir, "t9_pinyin"))
+            assertEquals("user_t9_pinyin", ImportedDictManager.t9UserPackName("t9-pinyin"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
 }

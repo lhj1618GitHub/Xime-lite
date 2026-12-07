@@ -8,7 +8,31 @@
 - 仅提供 **arm64-v8a**，APK 已签名可直接覆盖安装
 - Android 9.0（API 28）及以上
 
+---
+
 ## 与原版的差异
+
+**词库**
+
+- 默认词库文件导出格式为 txt，简单易维护
+- 额外支持其它主流输入法的词库文件导入
+- 导入时选择要挂载的方案;
+- 导入后自动生成派生词库，不改动原方案的词典文件
+
+支持的[词库文件](./词库)
+
+- 搜狗输入法
+    - .scel
+    - .bin
+- 百度输入法
+    - .bdict
+    - .txt
+- Fcitx5
+    - .dict
+    - .txt
+- 按内容识别
+    - .txt
+
 
 **离线化**
 
@@ -31,6 +55,8 @@
 - 九键可挂载自建词库：`ImportedDictManager` 改为按「主翻译器是否为 `script_translator`」判断，`t9_pinyin` 也能导入词库
 - 快捷发送面板编辑后无法保存：修复 Compose `AndroidView.update` 每次重组把输入框重置回初值的问题，并让键盘回车键在表单态优先提交表单而不是发给宿主应用
 
+---
+
 ## 目录说明
 
 ```
@@ -39,6 +65,8 @@ lexicon-core/         词库解析
 web/                  内置静态页面
 docs/                 截图与文档资源
 ```
+
+---
 
 ## 构建
 
@@ -59,6 +87,8 @@ git submodule update --init --recursive
 ## 子模块
 
 `app/src/main/jni/` 下的 `MNN`、`librime`、`librime-lua`、`librime-lua-deps`、`librime-octagram`、`librime-predict`、`snappy` 均为 git submodule，见 `.gitmodules`。
+
+---
 
 ## 许可
 

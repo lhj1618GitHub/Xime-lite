@@ -7,8 +7,19 @@
 
 ﹟﹟ 支持的词库文件格式
 
-- 搜狗输入法    .scel / .bin
-- 百度输入法    .bdict / .txt
-- Fcitx5      .dict/.txt
-- 按内容识别    .txt
+- 搜狗输入法
+    - .scel
+    - .bin
+- 百度输入法
+    - .bdict
+    - .txt
+- Fcitx5
+    - .dict
+    - .txt
+- 按内容识别
+    - .txt
+
+---
+
+﹟ END
 

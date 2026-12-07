@@ -34,6 +34,28 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -g")
 endif()
 
+# ---------------------------------------------------------------------------
+# librime 多 packs 编译缺陷就地修正（librime 是子模块，改动不进本仓库的 diff，
+# 所以在 configure 阶段用文本替换保证可复现）。
+#
+# src/rime/dict/dict_compiler.cc 里原本是 `EntryCollector collector(std::move(syllabary));`：
+# std::move 把第一个 pack 用掉的音节集搬空，从第二个 pack 起 collector 拿到空集且
+# build_syllabary=false，所有词条被判 invalid syllable 全部丢弃，编出 0 条目的表。
+# 一个方案挂两个以上 pack（例如「个人词库 user_simp」+ 两个导入词库）就会报
+# 「词库部署失败 / 编译为空」。这里改成按值拷贝，每个 pack 都拿完整音节集。
+set(LIBRIME_DICT_COMPILER "${CMAKE_CURRENT_SOURCE_DIR}/librime/src/rime/dict/dict_compiler.cc")
+if(EXISTS "${LIBRIME_DICT_COMPILER}")
+  file(READ "${LIBRIME_DICT_COMPILER}" LIBRIME_DICT_COMPILER_SRC)
+  string(REPLACE
+    "EntryCollector collector(std::move(syllabary));"
+    "EntryCollector collector{Syllabary(syllabary)};"
+    LIBRIME_DICT_COMPILER_FIXED "${LIBRIME_DICT_COMPILER_SRC}")
+  if(NOT LIBRIME_DICT_COMPILER_FIXED STREQUAL LIBRIME_DICT_COMPILER_SRC)
+    message(STATUS "Patching librime dict_compiler.cc: per-pack syllabary copy")
+    file(WRITE "${LIBRIME_DICT_COMPILER}" "${LIBRIME_DICT_COMPILER_FIXED}")
+  endif()
+endif()
+
 option(BUILD_SHARED_LIBS "" OFF)
 option(BUILD_TESTING "" OFF)
 

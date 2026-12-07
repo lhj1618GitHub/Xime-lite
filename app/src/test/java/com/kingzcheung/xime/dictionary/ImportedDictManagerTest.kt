@@ -298,6 +298,35 @@ class ImportedDictManagerTest {
         assertEquals(listOf("c_pack", "d_pack"), ImportedDictManager.packsInCustom(inline, "translator"))
     }
 
+    private fun record(id: String, enabled: Boolean = true) =
+        ImportedDictManager.ImportedDict(
+            id = id,
+            displayName = id,
+            entryCount = 1,
+            attachedSchemas = listOf("pinyin_simp"),
+            enabled = enabled,
+        )
+
+    @Test
+    fun `mergePendingRecords keeps not yet stored imports visible`() {
+        val stored = listOf(record("xime_import_a"))
+        val pending = listOf(record("xime_import_a"), record("xime_import_b"))
+
+        val merged = ImportedDictManager.mergePendingRecords(stored, pending)
+
+        // 第二个词库还没写库，但必须出现在规范化后的 packs 里，否则部署时会把它抹掉。
+        assertEquals(listOf("xime_import_a", "xime_import_b"), merged.map { it.id })
+        // 同 id 以 pending 为准，不重复。
+        assertEquals(2, merged.size)
+    }
+
+    @Test
+    fun `mergePendingRecords falls back to stored records`() {
+        val stored = listOf(record("xime_import_a"), record("xime_import_b"))
+        assertEquals(stored, ImportedDictManager.mergePendingRecords(stored, null))
+        assertEquals(stored, ImportedDictManager.mergePendingRecords(stored, emptyList()))
+    }
+
     @Test
     fun `t9 detection mirrors the native patch module`() {
         val dir = java.nio.file.Files.createTempDirectory("rime").toFile()

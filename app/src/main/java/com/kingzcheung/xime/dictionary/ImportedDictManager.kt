@@ -25,6 +25,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
 /**
@@ -43,6 +44,39 @@ object ImportedDictManager {
     private const val MANIFEST_FILE = "manifest.json"
     private const val BLOCK_START = "# >>> xime-imported-dicts"
     private const val BLOCK_END = "# <<< xime-imported-dicts"
+
+    /**
+     * 正在进行中（尚未写库）的词库记录。
+     *
+     * 导入/改挂/启用都是「先按新清单写 custom.yaml，再部署，最后落库」，
+     * 而 [SchemeDeployer.deploy] 会调 [ensureCanonicalPacks] 按**库里的**记录重写
+     * packs 托管块——不把待落库的记录并进去，刚写好的新词库会被当场抹掉：
+     * 第二个词库开始报「table missing after deploy」，编不出表。
+     */
+    private val pendingRecords = AtomicReference<List<ImportedDict>?>(null)
+
+    /** 库里的记录 + 待落库记录（同 id 以 pending 为准，其余按 pending 顺序排在前面）。 */
+    internal fun mergePendingRecords(
+        stored: List<ImportedDict>,
+        pending: List<ImportedDict>?,
+    ): List<ImportedDict> {
+        if (pending.isNullOrEmpty()) return stored
+        val pendingIds = pending.map { it.id }.toSet()
+        return pending + stored.filterNot { it.id in pendingIds }
+    }
+
+    private inline fun <T> withPendingRecords(
+        records: List<ImportedDict>,
+        block: () -> T,
+    ): T {
+        val previous = pendingRecords.get()
+        pendingRecords.set(records)
+        try {
+            return block()
+        } finally {
+            pendingRecords.set(previous)
+        }
+    }
 
     @Serializable
     data class ImportedDict(
@@ -260,7 +294,7 @@ object ImportedDictManager {
                 dictFile.copyTo(backupFile, overwrite = true)
                 dictFile.delete()
             }
-            SchemeDeployer.deploy(context)
+            withPendingRecords(remaining) { SchemeDeployer.deploy(context) }
             File(rimeDir, "build/${record.id}.table.bin").delete()
             dao(context).delete(record.id)
         } catch (e: Exception) {
@@ -290,7 +324,7 @@ object ImportedDictManager {
             namespaceHints = record.namespaces,
         )
         try {
-            SchemeDeployer.deploy(context)
+            withPendingRecords(updated) { SchemeDeployer.deploy(context) }
             if (enabled) {
                 val table = File(SchemaManager.getRimeDir(context), "build/${record.id}.table.bin")
                 if (!table.isFile) throw IOException(tr(R.string.s_ciku_meiyouchanwu, record.id))
@@ -443,7 +477,7 @@ object ImportedDictManager {
      */
     suspend fun ensureCanonicalPacks(context: Context) {
         val rimeDir = SchemaManager.getRimeDir(context)
-        val records = list(context)
+        val records = mergePendingRecords(list(context), pendingRecords.get())
         val schemes = LinkedHashSet<String>()
         records.forEach { schemes += it.attachedSchemas }
         // 九键方案即使没有导入词库也要过一次，修复被模块改坏的文件。
@@ -809,23 +843,29 @@ object ImportedDictManager {
                 // 未挂载的导入先停用，避免出现在「已启用」状态却没有方案可生效。
                 enabled = schemeIds.isNotEmpty(),
             )
+            val planned = existing + record
             backups += applyPacksForSchemes(
                 context = context,
                 schemeIds = schemeIds,
-                records = existing + record,
+                records = planned,
                 namespaceHints = namespaces,
             )
 
             // 未挂载时不写 packs，也不会有 table 产物；等用户绑定后再编译。
             if (schemeIds.isNotEmpty()) {
-                var deploy = SchemeDeployer.deploy(context)
+                // 还没写库，部署期的 ensureCanonicalPacks 必须能看到这条新记录。
+                var deploy = withPendingRecords(planned) {
+                    SchemeDeployer.deploy(context)
+                }
                 var table = File(rimeDir, "build/$id.table.bin")
                 if (!table.isFile) {
                     // 兜底：部署前 packs 可能被其它模块（如九键补丁）改写，
                     // 规范化后重编一次再判定。
                     FileLogger.w(TAG, "table missing after deploy, retry with canonical packs")
                     runCatching { ensureCanonicalPacks(context) }
-                    deploy = SchemeDeployer.deploy(context)
+                    deploy = withPendingRecords(planned) {
+                        SchemeDeployer.deploy(context)
+                    }
                     table = File(rimeDir, "build/$id.table.bin")
                 }
                 Log.i(TAG, "deploy ok=${deploy.ok} missing=${deploy.missingSchemas} table=${table.isFile}")
@@ -877,7 +917,7 @@ object ImportedDictManager {
         val hints = old.namespaces + namespaces
         val backups = applyPacksForSchemes(context, affected, updated, hints)
         try {
-            SchemeDeployer.deploy(context)
+            withPendingRecords(updated) { SchemeDeployer.deploy(context) }
             val table = File(SchemaManager.getRimeDir(context), "build/${old.id}.table.bin")
             if (!table.isFile) throw IOException(tr(R.string.s_ciku_meiyouchanwu, old.id))
             dao(context).upsert(updated[index].toEntity())

@@ -13,6 +13,11 @@
 - 百度输入法
     - .bdict
     - .txt
+- QQ拼音输入法
+    - .qcel
+    - .qpyd
+- 微软输入法
+    - .dctx
 - Fcitx5
     - .dict
     - .txt

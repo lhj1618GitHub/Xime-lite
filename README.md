@@ -1,18 +1,34 @@
 # Xime-lite（曦码精简离线版）
 
-基于 [Xime] 改出的**纯离线精简版安卓输入法**。源码即本仓库根目录，`app/` 是主模块。
+基于 [Xime](https://github.com/ximeiorg/Xime) 的 `v3.6.0-alpha.6` 改出的**纯离线精简版安卓输入法**。源码即本仓库根目录，`app/` 是主模块。
+
+- 当前版本：**3.6.6-lite**（`versionName 3.6.6-lite` / `versionCode 20261211`）
+- 包名：`com.shurufa.ximelite`，应用名「输入法」
+- 架构：仅 `arm64-v8a`；minSdk 28 / targetSdk 35 / compileSdk 37
+- 安装包：[Releases](https://github.com/lhj3432/Xime-lite/releases)（R8 混淆 + 资源优化，V2 签名）
 
 ---
 
 ## 与原版的差异
 
-**词库** - [查看支持的词库文件类型](./dict/README.md)
+**词库**
 
-- 默认词库文件导出格式为 txt，简单易维护
-- 额外支持其它主流输入法的词库文件导入
-- 导入时选择要挂载的方案
-- 导入后自动生成派生词库，不改动原方案的词典文件
+支持的词库文件类型见 [dict/README.md](./dict/README.md)。
 
+- 默认词库导出格式为 txt，简单易维护
+- 额外支持其它主流输入法的词库文件导入（QQ 拼音、搜狗、百度、微软、Fcitx5/libime 等）
+- 导入时选择要挂载的方案，导入后自动生成派生词库，不改动原方案的词典文件
+- 大词库解析全链路流式（临时文件 + mmap + 64 位指纹去重），内存不足时给提示而不是崩溃
+
+**备份与恢复**
+
+- **备份全部数据**：rime 配置、方案本体与资源、自造词快照打成 zip 写入系统「下载」目录
+- **备份词库**：把三类词条合并成**一个**文本词库写入系统「下载」目录，可直接在「词库管理 → 导入词库」重新导入
+  - 导入词库（`rime/xime_import_*.dict.yaml`，逐本流式读）
+  - 用户词库（`rime/<词典名>.userdb`，经 JNI 遍历 leveldb；引擎未初始化时读 `sync/` 快照兜底）
+  - 快捷短语（`rime/custom_phrase*.txt`，含按方案声明的变体）
+  - 格式 `词<TAB>拼音<TAB>词频`，音节用 `'` 连接（`ni'hao`）；文件头注释写明生成时间与三类来源条数
+- **恢复本机备份**：导入上面那份 zip，覆盖同名文件
 
 **离线化**
 
@@ -27,23 +43,40 @@
 - 删除五个设置页：插件管理、智能联想、智能纠错、模型管理、语音转文本
 - 配色精简，仅保留少量内置主题
 
-**体验修复**
+**键盘与面板**
 
-- 键盘偶发不显示：新增 `service/KeyboardShowGuard.kt`（实体键盘判定 + 内容高度下限兜底），`onCreateInputView()` 失败返回 null 不缓存，可自愈
+- 符号面板有最近使用记录时默认落在「最近使用」页
+- 最近使用可整理：**长按**某个符号只把它从记录里删除（不输入），右上角**清空**按钮一键清空并跳回第一组符号页
+- 键盘偶发不显示：`service/KeyboardShowGuard.kt`（实体键盘判定 + 内容高度下限兜底），`onCreateInputView()` 失败返回 null 不缓存，可自愈
 - MIUI 短语崩溃：`service/ImeTextGuards.kt` 屏蔽键盘内输入框的系统文本操作菜单，避免拉起不存在的 `com.miui.phrase.AddPhraseActivity` 导致进程被杀
 - 编码注释不显示：`rime/BuiltinSchemeDefaults.kt` 按内容幂等改写方案文件，为 `pinyin_simp` 补 `spelling_hints` / `always_show_comments`，单字母音节也能显示编码；`page_size` 提到 20
 - 九键可挂载自建词库：`ImportedDictManager` 改为按「主翻译器是否为 `script_translator`」判断，`t9_pinyin` 也能导入词库
 - 快捷发送面板编辑后无法保存：修复 Compose `AndroidView.update` 每次重组把输入框重置回初值的问题，并让键盘回车键在表单态优先提交表单而不是发给宿主应用
+- 日志不留空文件：应用与原生崩溃日志都改为首次真正落盘时才建文件
+
+---
+
+## 更新日志
+
+| 版本 | 内容 |
+| --- | --- |
+| 3.6.6-lite | 「备份词库」范围扩到导入词库 + 用户词库 + 快捷短语；符号面板最近使用支持长按删单条、一键清空 |
+| 3.6.5-lite | 「立即备份」改名「备份全部数据」；新增「备份词库」；符号面板有记录时默认进「最近使用」 |
+| 3.6.4-lite | 修复导入多个词库时报错（部署期 packs 被旧记录覆盖、librime 多 packs 音节集被搬空） |
+| 3.6.3-lite | 修复导入较大词库闪退（流式解析，内存峰值大幅下降） |
+| 3.6.2-lite | 源码移至仓库根目录；改名「输入法」、换包名；清理过期测试与部署报错 |
+| 3.6.1-lite | 键盘不显示兜底、编码注释修复 |
 
 ---
 
 ## 目录说明
 
 ```
-app/                  主模块（Kotlin + Compose + Rime/JNI）
-lexicon-core/         词库解析
-web/                  内置静态页面
-docs/                 截图与文档资源
+app/                    主模块（Kotlin + Compose + Rime/JNI）
+lexicon-core/           词库解析
+web/                    内置静态页面
+docs/                   截图与文档资源
+dict/                   词库格式说明与样本文件
 ```
 
 ---
@@ -53,11 +86,14 @@ docs/                 截图与文档资源
 ```bash
 git submodule update --init --recursive
 
-# 完整构建（需 NDK/CMake 编译 librime、MNN 等）
+# 完整构建（需 NDK/CMake 编译 librime、MNN 等，耗时较长）
 ./gradlew :app:assembleRelease
 
 # 已有预编译 so 时可跳过 CMake，出包更快
 ./gradlew :app:assembleRelease -PusePrebuiltNative
+
+# 单元测试
+./gradlew :app:testDebugUnitTest
 ```
 
 环境：JDK 17、Android SDK（compileSdk 37 / targetSdk 35 / minSdk 28）、NDK `29.0.14206865`、CMake `3.22.1`。

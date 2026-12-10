@@ -1,6 +1,6 @@
 ﹟ 此处为词库存放目录
 - [toone](./toone) 存放待合并的txt词库文件
-- [最新自用词库](./rime-ciku-new.txt) dict/rime-ciku-new.txt
+- [最新自用词库](./xime-ciku-new.txt) dict/rime-ciku-new.txt
 
 ---
 

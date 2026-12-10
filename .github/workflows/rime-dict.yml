@@ -1,4 +1,4 @@
-name: Merge Rime Dictionary
+name: 合并txt词库文件
 
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Merge and deduplicate
         env:

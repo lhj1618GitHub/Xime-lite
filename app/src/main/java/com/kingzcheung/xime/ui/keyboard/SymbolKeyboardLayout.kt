@@ -31,13 +31,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,10 +85,11 @@ fun SymbolKeyboardLayout(
     // 最近使用（LRU）：惰性排序——面板打开期间点按任何符号只持久化使用记录，
     // 不重排当前 UI（最近使用页位置稳定，便于连续输入同一符号）；面板关闭后
     // 组合状态丢弃，下次打开重新读取持久化结果，即为最新顺序。
-    val recentSymbols = remember {
-        RecentUsageStore.get(context, RecentUsageStore.KEY_RECENT_SYMBOLS)
+    // 面板内可删单项/清空，所以这份列表要能就地更新（其它页的惰性排序策略不变）
+    var recentSymbols by remember {
+        mutableStateOf(RecentUsageStore.get(context, RecentUsageStore.KEY_RECENT_SYMBOLS))
     }
-    val displayCategories = remember {
+    val displayCategories = remember(recentSymbols) {
         listOf(SymbolCategory(name = tr(R.string.s_zuijinshiyong), id = "recentSymbols", symbols = recentSymbols)) +
             SymbolData.categories
     }
@@ -140,6 +144,37 @@ fun SymbolKeyboardLayout(
                     modifier = Modifier.size(24.dp)
                 )
             }
+
+            // 「最近使用」页才出现：一键清空（单项删除靠长按对应符号）
+            if (pagerState.currentPage == 0 && recentSymbols.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(iconButtonContainer)
+                        .tolerantClick {
+                            onHapticFeedback?.invoke()
+                            RecentUsageStore.clear(context, RecentUsageStore.KEY_RECENT_SYMBOLS)
+                            recentSymbols = emptyList()
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = null,
+                        tint = textColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = tr(R.string.s_qingkong),
+                        color = textColor,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
 
         // 内容区：符号网格 + HorizontalPager
@@ -182,6 +217,17 @@ fun SymbolKeyboardLayout(
                             rowSymbols.forEach { symbol ->
                                 SymbolButton(
                                     symbol = symbol,
+                                    // 最近使用页：长按把这一项从记录里删掉
+                                    onLongClick = if (page == 0) {
+                                        {
+                                            onHapticFeedback?.invoke()
+                                            recentSymbols = RecentUsageStore.remove(
+                                                context, RecentUsageStore.KEY_RECENT_SYMBOLS, symbol
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onClick = {
                                         // 惰性排序：任何页（含最近使用页）点按都只持久化使用记录、
                                         // 不重排当前 UI（最近使用页位置稳定，便于连续输入同一符号）；
@@ -256,6 +302,7 @@ private fun SymbolButton(
     symbol: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     textColor: Color = Color.Unspecified,
     backgroundColor: Color,
 ) {
@@ -275,6 +322,8 @@ private fun SymbolButton(
             .tolerantClick(
                 showRipple = false,
                 interactionSource = interactionSource,
+                longPressHaptic = onLongClick != null,
+                onLongClick = onLongClick,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center

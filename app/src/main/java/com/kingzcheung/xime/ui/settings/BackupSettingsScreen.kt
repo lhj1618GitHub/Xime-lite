@@ -42,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.dictionary.DictExportManager
-import com.kingzcheung.xime.dictionary.ImportedDictManager
 import com.kingzcheung.xime.settings.BackupManager
 import com.kingzcheung.xime.settings.RimeExportManager
 import com.kingzcheung.xime.settings.SettingsPreferences
@@ -193,18 +192,7 @@ fun BackupSettingsContent(
                         if (isWorking) return@SettingsItem
                         isWorking = true
                         scope.launch {
-                            val hasDict = withContext(Dispatchers.IO) {
-                                ImportedDictManager.list(context).isNotEmpty()
-                            }
-                            if (!hasDict) {
-                                isWorking = false
-                                Toast.makeText(
-                                    context,
-                                    tr(R.string.s_meiyoukebeifendeciku),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                return@launch
-                            }
+                            // 有没有可备份的东西由导出逻辑自己判断（导入词库/用户词库/快捷短语三类）
                             val result = withContext(Dispatchers.IO) { DictExportManager.export(context) }
                             isWorking = false
                             result.fold(
@@ -216,6 +204,8 @@ fun BackupSettingsContent(
                                                 R.string.s_gongx_tiaociku,
                                                 backup.entryCount.toString(),
                                                 backup.dictCount.toString(),
+                                                backup.userDictEntryCount.toString(),
+                                                backup.phraseCount.toString(),
                                             ),
                                         Toast.LENGTH_LONG
                                     ).show()

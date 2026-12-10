@@ -645,10 +645,10 @@
     <string name="s_daochudaoxiazaimulu">导出到系统下载目录</string>
     <string name="s_moxing_offline_tishi">离线版本不含模型下载：请把模型文件放入应用私有目录 models/ 后再选择。</string>
     <string name="s_beifenciku">备份词库</string>
-    <string name="s_beifenciku_shuoming">把已导入的词库合并成一个词库文件（可直接在「导入词库」里重新导入），写入系统下载目录</string>
-    <string name="s_meiyoukebeifendeciku">还没有可备份的词库，请先在「词库管理 → 导入词库」里导入</string>
+    <string name="s_beifenciku_shuoming">把导入词库、用户词库和快捷短语合并成一个词库文件（可直接在「导入词库」里重新导入），写入系统下载目录</string>
+    <string name="s_meiyoukebeifendeciku">还没有可备份的词库：既没有导入的词库，也没有用户词库或快捷短语</string>
     <string name="s_cikubeifenwancheng">词库备份完成</string>
     <string name="s_cikubeifenshibai">词库备份失败：%1$s</string>
     <string name="s_xierudaoxiazaimulushibai">写入系统下载目录失败</string>
-    <string name="s_gongx_tiaociku">共 %1$s 条，来自 %2$s 个词库</string>
+    <string name="s_gongx_tiaociku">共 %1$s 条（导入词库 %2$s 本、用户词库 %3$s 条、快捷短语 %4$s 条）</string>
 </resources>

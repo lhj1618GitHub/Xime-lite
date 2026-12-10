@@ -34,12 +34,27 @@ object RecentUsageStore {
     }
 
     /** 记录一次使用并持久化，返回更新后的列表（供 UI 状态直接刷新） */
-    fun record(context: Context, key: String, value: String): List<String> {
-        val updated = record(get(context, key), value)
+    fun record(context: Context, key: String, value: String): List<String> =
+        save(context, key, record(get(context, key), value))
+
+    /** 从最近使用里摘掉一项（纯函数，便于单测）。 */
+    fun remove(list: List<String>, value: String): List<String> = list.filter { it != value }
+
+    /** 摘掉一项并持久化，返回更新后的列表。 */
+    fun remove(context: Context, key: String, value: String): List<String> =
+        save(context, key, remove(get(context, key), value))
+
+    /** 清空某类最近使用记录。 */
+    fun clear(context: Context, key: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(key).apply()
+    }
+
+    private fun save(context: Context, key: String, list: List<String>): List<String> {
         val arr = JSONArray()
-        updated.forEach { arr.put(it) }
+        list.forEach { arr.put(it) }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(key, arr.toString()).apply()
-        return updated
+        return list
     }
 }

@@ -1,6 +1,7 @@
 package com.kingzcheung.xime.dictionary
 
 import com.kingzcheung.xime.lexicon.LibimeTextLexiconParser
+import com.kingzcheung.xime.settings.DictEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -101,5 +102,79 @@ class DictExportManagerTest {
         assertEquals("ni hao", parsed.entries[0].code)
         assertEquals(100, parsed.entries[0].weight)
         assertEquals("中国", parsed.entries[1].word)
+    }
+
+    @Test
+    fun `quickPhraseFiles picks custom_phrase variants only`() {
+        val rimeDir = tempFolder.newFolder("rime3")
+        File(rimeDir, "custom_phrase.txt").writeText("你好\tni hao\t100\n", Charsets.UTF_8)
+        File(rimeDir, "custom_phrase_double.txt").writeText("谢谢\txie xie\t80\n", Charsets.UTF_8)
+        File(rimeDir, "custom_phrase_backup.txt.bak").writeText("x", Charsets.UTF_8)
+        File(rimeDir, "other.txt").writeText("x", Charsets.UTF_8)
+        File(rimeDir, "custom_phrase.txt.bak").writeText("x", Charsets.UTF_8)
+
+        val names = DictExportManager.quickPhraseFiles(rimeDir).map { it.name }
+        assertEquals(listOf("custom_phrase.txt", "custom_phrase_double.txt"), names)
+    }
+
+    @Test
+    fun `writeEntries appends user dict and phrase rows in export format`() {
+        val sink = StringBuilder()
+        val count = DictExportManager.writeEntries(
+            listOf(
+                DictEntry("键盘", "jian pan", 42),
+                DictEntry("输入法", "shu ru fa", null),
+                DictEntry("坏行", "", 5),
+            ),
+            sink,
+        )
+
+        assertEquals(2, count)
+        assertEquals("键盘\tjian'pan\t42\n输入法\tshu'ru'fa\t1\n", sink.toString())
+    }
+
+    @Test
+    fun `three sources merge into one file that can be imported again`() {
+        val rimeDir = tempFolder.newFolder("rime4")
+        File(rimeDir, "xime_import_d.dict.yaml").writeText(
+            "---\nname: xime_import_d\n...\n你好\tni hao\t100\n",
+            Charsets.UTF_8,
+        )
+        File(rimeDir, "custom_phrase.txt").writeText(
+            "# Rime table\n#@/db_name\tcustom_phrase\n...\n谢谢\txie xie\t80\n",
+            Charsets.UTF_8,
+        )
+
+        val sink = StringBuilder()
+        DictExportManager.writeMerged(rimeDir, listOf("xime_import_d"), "# Xime 词库备份\n", sink)
+        DictExportManager.writeEntries(listOf(DictEntry("键盘", "jian pan", 30)), sink)
+        DictExportManager.writeEntries(
+            com.kingzcheung.xime.settings.DictionaryHelper.parseCodeTable(
+                File(rimeDir, "custom_phrase.txt").readText(Charsets.UTF_8)
+            ),
+            sink,
+        )
+
+        val parsed = LibimeTextLexiconParser.parse(
+            "Xime词库备份-2026-12-10.txt",
+            sink.toString().toByteArray(Charsets.UTF_8),
+        )
+        assertEquals(listOf("你好", "键盘", "谢谢"), parsed.entries.map { it.word })
+        assertEquals(30, parsed.entries[1].weight)
+    }
+
+    @Test
+    fun `readSyncSnapshot falls back to synced userdb text`() {
+        val rimeDir = tempFolder.newFolder("rime5")
+        val syncDir = File(rimeDir, "sync/abc123")
+        syncDir.mkdirs()
+        File(syncDir, "luna_pinyin.userdb.txt").writeText(
+            "键盘\tjian pan\t12\n谢谢\txie xie\t9\n",
+            Charsets.UTF_8,
+        )
+
+        val rows = DictExportManager.readSyncSnapshot(rimeDir, "luna_pinyin")
+        assertEquals(listOf("键盘", "谢谢"), rows.map { it.word })
+        assertTrue(DictExportManager.readSyncSnapshot(rimeDir, "missing").isEmpty())
     }
 }

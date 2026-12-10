@@ -39,4 +39,23 @@ class RecentUsageStoreTest {
     fun `空列表首次记录`() {
         assertEquals(listOf("a"), RecentUsageStore.record(emptyList(), "a"))
     }
+
+    @Test
+    fun `删除单项只摘掉对应值`() {
+        assertEquals(listOf("a", "c"), RecentUsageStore.remove(listOf("a", "b", "c"), "b"))
+    }
+
+    @Test
+    fun `删除不存在的值不改变列表`() {
+        assertEquals(listOf("a", "b"), RecentUsageStore.remove(listOf("a", "b"), "zzz"))
+    }
+
+    @Test
+    fun `连续删除到空列表`() {
+        var list = listOf("a", "b")
+        list = RecentUsageStore.remove(list, "a")
+        list = RecentUsageStore.remove(list, "b")
+        assertEquals(emptyList<String>(), list)
+    }
 }
+

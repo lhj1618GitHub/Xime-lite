@@ -10,7 +10,7 @@ on:
       output_file:
         description: "输出文件路径"
         required: false
-        default: "dict/rime-ciku-new.txt"
+        default: "dict/xime-ciku-new.txt"
 
 permissions:
   contents: write

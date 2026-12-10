@@ -202,12 +202,26 @@ object RimeExportManager {
         }
     }
 
-    private fun saveToDownloads(context: Context, zipFile: File, fileName: String): Boolean {
+    private fun saveToDownloads(context: Context, zipFile: File, fileName: String): Boolean =
+        saveFileToDownloads(context, zipFile, fileName, "application/zip")
+
+    /**
+     * 把任意文件写进系统「下载」目录（Q 起走 MediaStore，之前直接写公共目录）。
+     *
+     * 词库备份等「导出一个可直接打开/再导入的文件」场景复用这里，
+     * 只需给出文件名与 MIME；**不删除**源文件（调用方自行清理）。
+     */
+    fun saveFileToDownloads(
+        context: Context,
+        source: File,
+        fileName: String,
+        mimeType: String,
+    ): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 }
                 val uri = context.contentResolver.insert(
@@ -215,7 +229,7 @@ object RimeExportManager {
                 )
                 if (uri == null) return false
                 context.contentResolver.openOutputStream(uri)?.use { output ->
-                    zipFile.inputStream().use { it.copyTo(output) }
+                    source.inputStream().use { it.copyTo(output) }
                 }
                 true
             } else {
@@ -223,7 +237,7 @@ object RimeExportManager {
                 val destDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (!destDir.exists()) destDir.mkdirs()
                 val dest = File(destDir, fileName)
-                zipFile.copyTo(dest, overwrite = true)
+                source.copyTo(dest, overwrite = true)
                 true
             }
         } catch (e: Exception) {

@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.twotone.Backup
+import androidx.compose.material.icons.twotone.MenuBook
 import androidx.compose.material.icons.twotone.Restore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.kingzcheung.xime.dictionary.DictExportManager
+import com.kingzcheung.xime.dictionary.ImportedDictManager
 import com.kingzcheung.xime.settings.BackupManager
 import com.kingzcheung.xime.settings.RimeExportManager
 import com.kingzcheung.xime.settings.SettingsPreferences
@@ -55,8 +58,10 @@ import java.util.Locale
  *
  * 原页面以「备份插件（WebDAV / S3 等云端通道）」为核心，这些通道全部依赖网络，
  * 已随离线化移除，因此本页只保留**完全本地**的两条路径：
- * 1. 立即备份：把 rime 配置、方案、自造词快照与插件包流式打包成 zip 写入系统下载目录；
- * 2. 恢复到本机：从本地文件选择器挑一个备份包覆盖式恢复。
+ * 1. 备份全部数据：把 rime 配置、方案、自造词快照与插件包流式打包成 zip 写入系统下载目录；
+ * 2. 备份词库：把导入词库生成的派生词典合并成**一个**文本词库写入下载目录，
+ *    之后可在「词库管理 → 导入词库」里原样再导入（见 [DictExportManager]）；
+ * 3. 恢复到本机：从本地文件选择器挑一个备份包覆盖式恢复。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,6 +174,56 @@ fun BackupSettingsContent(
                                     Toast.makeText(
                                         context,
                                         tr(R.string.s_daochushibai, e.message ?: ""),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    },
+                    showArrow = true
+                )
+            }
+
+            item {
+                SettingsItem(
+                    icon = Icons.TwoTone.MenuBook,
+                    title = tr(R.string.s_beifenciku),
+                    subtitle = tr(R.string.s_beifenciku_shuoming),
+                    onClick = {
+                        if (isWorking) return@SettingsItem
+                        isWorking = true
+                        scope.launch {
+                            val hasDict = withContext(Dispatchers.IO) {
+                                ImportedDictManager.list(context).isNotEmpty()
+                            }
+                            if (!hasDict) {
+                                isWorking = false
+                                Toast.makeText(
+                                    context,
+                                    tr(R.string.s_meiyoukebeifendeciku),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                return@launch
+                            }
+                            val result = withContext(Dispatchers.IO) { DictExportManager.export(context) }
+                            isWorking = false
+                            result.fold(
+                                onSuccess = { backup ->
+                                    Toast.makeText(
+                                        context,
+                                        "${tr(R.string.s_cikubeifenwancheng)}: ${backup.fileName}\n" +
+                                            tr(
+                                                R.string.s_gongx_tiaociku,
+                                                backup.entryCount.toString(),
+                                                backup.dictCount.toString(),
+                                            ),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                },
+                                onFailure = { e ->
+                                    Toast.makeText(
+                                        context,
+                                        tr(R.string.s_cikubeifenshibai, e.message ?: ""),
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }

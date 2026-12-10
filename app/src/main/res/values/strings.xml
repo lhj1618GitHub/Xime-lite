@@ -264,7 +264,7 @@
     <string name="s_daochushibai">导出失败：%1$s</string>
     <string name="s_huifudaobenji">恢复到本机</string>
     <string name="s_huifugai_rime_muluxiatongmingp_8d548">会覆盖 rime/ 目录下同名配置与方案文件，并还原插件、插件配置与设置项；</string>
-    <string name="s_lijibeifen">立即备份</string>
+    <string name="s_lijibeifen">备份全部数据</string>
     <string name="s_tupianjilu">图片记录</string>
     <string name="s_shoujifuzhidetupian">收集复制的图片</string>
     <string name="s_fuzhitupianshibaocundaojiantie_6d667">复制图片时保存到剪贴板历史，可在候选栏与剪贴板面板中选用</string>
@@ -644,4 +644,11 @@
     <string name="s_haiweibeifen">还没有做过备份</string>
     <string name="s_daochudaoxiazaimulu">导出到系统下载目录</string>
     <string name="s_moxing_offline_tishi">离线版本不含模型下载：请把模型文件放入应用私有目录 models/ 后再选择。</string>
+    <string name="s_beifenciku">备份词库</string>
+    <string name="s_beifenciku_shuoming">把已导入的词库合并成一个词库文件（可直接在「导入词库」里重新导入），写入系统下载目录</string>
+    <string name="s_meiyoukebeifendeciku">还没有可备份的词库，请先在「词库管理 → 导入词库」里导入</string>
+    <string name="s_cikubeifenwancheng">词库备份完成</string>
+    <string name="s_cikubeifenshibai">词库备份失败：%1$s</string>
+    <string name="s_xierudaoxiazaimulushibai">写入系统下载目录失败</string>
+    <string name="s_gongx_tiaociku">共 %1$s 条，来自 %2$s 个词库</string>
 </resources>

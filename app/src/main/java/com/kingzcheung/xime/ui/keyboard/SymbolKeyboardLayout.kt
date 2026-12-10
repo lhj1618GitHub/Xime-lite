@@ -94,8 +94,8 @@ fun SymbolKeyboardLayout(
     val scope = rememberCoroutineScope()
 
     val pagerState = rememberPagerState(
-        // 默认打开完整符号分类；最近使用仍保留在第一个 tab
-        initialPage = 1,
+        // 有最近使用记录就直接落在第一个 tab（最近使用），否则打开第一个符号分类。
+        initialPage = if (recentSymbols.isEmpty()) 1 else 0,
         pageCount = { displayCategories.size }
     )
 
